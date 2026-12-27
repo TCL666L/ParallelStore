@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f7f5">
+  <title>平行门店 · AI 经验中心</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/workbench.css">
+  <script defer src="/assets/app.js"></script>
+  <script defer src="/assets/workbench.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#interview" aria-label="平行门店首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span><strong>平行门店</strong><small>ParallelStore</small></span>
+      </a>
+      <nav aria-label="主导航" class="main-nav">
+        <a href="#interview" id="nav-center">AI 经验中心</a>
+        <a href="#simulation" id="nav-simulation">平行门店</a>
+        <a href="#contribution" id="nav-contribution">贡献与激励</a>
+      </nav>
+      <span class="demo-label"><i></i>演示空间</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div class="context" aria-label="演示身份">
+      <div class="context-title"><span class="context-icon" aria-hidden="true"></span><span><strong>演示身份</strong><small>区域、门店及人物均为虚构</small></span></div>
+      <label>区域 <select id="region" disabled aria-label="区域"></select></label>
+      <label>门店 · 店长 <select id="store" disabled aria-label="门店与店长"></select></label>
+      <label>角色 <select id="role" disabled aria-label="角色"><option value="manager">店长</option><option value="regional">区域经理</option></select></label>
+    </div>
+
+    <div class="page-head">
+      <div><div class="eyebrow" id="page-kicker">经验中心 / EXPERIENCE CENTER</div><h1 id="page-title">AI 经验中心</h1><p id="page-description">把门店一线的经营做法，沉淀为可复核、可复用的区域经验。</p></div>
+      <button type="button" class="button secondary" id="top-manual" hidden>＋ 手工录入</button>
+    </div>
+
+    <div class="layout">
+      <section class="workspace panel" aria-label="工作区">
+        <nav class="tabs" id="work-tabs" aria-label="经验中心工作区">
+          <a href="#interview" id="tab-interview">AI 访谈</a>
+          <a href="#library" id="tab-library">区域经验库</a>
+        </nav>
+        <div id="content" class="workspace-content" aria-live="polite">
+          <p class="empty">正在加载工作区…</p>
+        </div>
+      </section>
+
+      <aside class="progress panel" aria-labelledby="progress-title">
+        <div class="progress-head">
+          <div class="progress-icon" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div><h2 id="progress-title">模拟开放进度</h2><p id="progress-region">正在加载区域…</p></div>
+          <span class="pill" id="progress-status">加载中</span>
+        </div>
+        <div id="progress-list"></div>
+        <div id="progress-note" class="progress-note"></div>
+        <a href="#simulation" class="progress-link">查看平行门店 <span aria-hidden="true">→</span></a>
+      </aside>
+    </div>
+    <footer><span>平行门店 · 服装零售经营经验工作台</span><span>预置经营经验为模拟数据</span></footer>
+  </main>
+
+  <dialog id="experience-dialog" aria-labelledby="detail-title">
+    <div id="dialog-content"></div>
+  </dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
