@@ -3,12 +3,13 @@ import unicodedata
 from typing import List
 
 from .models import LABELS, PRICE_FIELDS
+from .product_identity import binding
 
 CN_DIGITS = dict(zip("零一二三四五六七八九", "0123456789"))
 CN_DIGITS.update({"〇": "0", "两": "2"})
 NUMBER = r"(?:[0-9]+(?:\.[0-9]+)?|[零〇一二两三四五六七八九十百千万]+(?:点[零〇一二三四五六七八九]+)?)"
 CLAUSE = re.compile(r"(?<=[0-9])\.(?![0-9])|(?<![0-9])\.|[，,。；;！？!?\r\n]")
-FOLD = re.compile(rf"({NUMBER})折([零一二三四五六七八九0-9半])?|半价")
+FOLD = re.compile(rf"(?<!统)({NUMBER})折([零一二三四五六七八九0-9半])?|半价")
 PERCENT = re.compile(r"(?:原价的?|折扣(?:比例)?(?:为|是)?[:=]?)\s*([0-9]+(?:\.[0-9]+)?)%")
 SAVINGS = re.compile(r"(?:优惠|减免|降价|立减)(?:了|为)?([0-9]+(?:\.[0-9]+)?)%")
 AT_LIST_PRICE = ("不打折", "按原价", "维持原价", "保持原价", "原价销售", "不参加促销", "不降价", "无折扣", "不优惠")
@@ -23,12 +24,17 @@ COMPLEX_OFFER = re.compile(
     rf"第{NUMBER}件|满减|买赠|买{NUMBER}(?:件)?(?:送|赠)|"
     rf"(?:买|购买|任选|加购){NUMBER}件|{NUMBER}件起|凑单|加价购|组合购|满额|多件|整单优惠|阶梯|多档|分档|按购买件数"
 )
+CONCURRENT_PROMOTION = re.compile(
+    r"(?:同时|同期|另行).{0,8}(?:叠加|配合|发放|投放|开展|推出|发了?).{0,12}(?:券|买赠|活动|推广|陈列|满减)"
+    r"|(?:叠加|配合).{0,10}(?:会员券|优惠券|买赠|满减)|组合营销|(?:赠送|发放|叠加|加送|同时发)(?:了|额外)?(?:会员|优惠|满减)券"
+)
 ORDER_THRESHOLD = re.compile(
     rf"(?:单笔(?:消费|订单)?|每单(?:消费|购买)?|订单(?:金额|件数)?|"
     rf"(?:消费|购买)(?:金额|件数|数量)?|结算金额|实付金额)(?:需要|需|须|要)?"
-    rf"(?:达到|不低于|不少于|至少|超过|满|≥|>=){NUMBER}(?:元|块|件)?"
+    rf"(?:达到|不低于|不少于|至少|超过|满|≥|>=)(?:购买|消费|买够|买)?{NUMBER}(?:元|块|件)?"
 )
 PURCHASE_SHORTHAND = re.compile(
+    rf"(?:起购|(?:购买|消费)?门槛)(?:是|为|需|至少|:)?(?:满|达到|购买)?{NUMBER}(?:件|元|块)|"
     rf"满{NUMBER}(?:元|块|件)?(?:才|方可|即可|可用|起|打|享|立减|减|{NUMBER}折|$)|"
     rf"满{NUMBER}(?:元|块|件)|{NUMBER}件(?:(?:及以上|或以上|以上)(?:$|才|方可)|"
      rf"(?:及以上|或以上|以上)?(?:半价|(?:打|享)?{NUMBER}折))"
@@ -123,12 +129,12 @@ def price_mentions(part):
     return mentions
 
 
-def price_turn(text, allow_short=False, recorded=False):
+def price_turn(text, allow_short=False, recorded=False, leading_short=False):
     """按顺序保留当前生效的价格与所在完整分句，保守处理否定、计划和取消。"""
     candidates = {}
     review, replaces = False, False
     parts = clauses(text)
-    for part in parts:
+    for index, part in enumerate(parts):
         mentions = price_mentions(part)
         at_list_price = contains_phrase(part, AT_LIST_PRICE) and not PERCENT.search(part)
         if not recorded and (at_list_price or contains_phrase(part, NOT_CURRENT) or UNEXECUTED.search(part)):
@@ -143,7 +149,7 @@ def price_turn(text, allow_short=False, recorded=False):
         if (not recorded and doubtful) or DISJUNCTION.search(part) or PRICE_RANGE.search(part):
             review = True
             continue
-        if FOLD.search(part) and not (allow_short or revision or PRICE_INTENT.search(part)):
+        if FOLD.search(part) and not (allow_short or (leading_short and index == 0) or revision or PRICE_INTENT.search(part)):
             review = True
             continue
         if revision:
@@ -177,10 +183,10 @@ def transcript_prices(transcript, recorded=False):
             continue
         previous = transcript[index - 1] if index else None
         parts = clauses(text)
-        short_discount = (len(parts) == 1 and FOLD.fullmatch(parts[0]) and previous
+        short_discount = (role == "manager" and parts and FOLD.fullmatch(parts[0]) and previous
                           and previous["role"] == "assistant" and promotion_seen
                           and DISCOUNT_QUESTION.search(normalize(previous["text"])))
-        candidates, uncertain, replaces = price_turn(text, allow_short=bool(short_discount), recorded=recorded)
+        candidates, uncertain, replaces = price_turn(text, recorded=recorded, leading_short=bool(short_discount))
         if replaces or (role == "note" and len(candidates) == 1 and not uncertain):
             current.clear()
             review = False
@@ -234,6 +240,9 @@ def policy_sources(transcript, include_notes):
 
 def policy_passages(experience, transcript, include_notes):
     fields = [getattr(experience, field) or "" for field in POLICY_FIELDS]
+    if experience.business_context:
+        fields += [getattr(experience.business_context, field) or ""
+                   for field in ("inventory_condition", "required_conditions", "exclusions")]
     return fields + [turn["text"] for turn in policy_sources(transcript, include_notes)]
 
 
@@ -253,6 +262,16 @@ def complex_offer(experience, transcript, provenance):
     return False
 
 
+def concurrent_offer(experience, transcript, provenance):
+    context = experience.business_context
+    if context and context.combined_marketing is True:
+        return True
+    return any(CONCURRENT_PROMOTION.search(part) and not re.search(
+                   r"没有|从未|未曾|未|不(?:再|同时|叠加|配合|发|做|采用)|无(?:其他|叠加|组合)", part)
+               for text in policy_passages(experience, transcript, include_notes=provenance == "ai")
+               for part in clauses(text))
+
+
 def card_price_facts(experience):
     prices = set()
     for field in POLICY_FIELDS:
@@ -270,6 +289,9 @@ def demo_strategy_type(experience):
 
 
 def simulation_exclusion(experience, transcript, provenance):
+    _, product_issues = binding(experience)
+    if product_issues:
+        return " ".join(product_issues)
     if experience.category != "价格促销":
         return "本工作台仅计算单件价格策略。"
     if experience.execution_status != "active" and not (provenance == "demo" and experience.execution_status is None):
@@ -280,6 +302,8 @@ def simulation_exclusion(experience, transcript, provenance):
     expected = {"unit_discount": "discount_pct", "unit_markdown": "markdown_amount"}.get(strategy_type)
     if not expected:
         return "仅明确确认的单件统一折扣、单件固定降价可推演。"
+    if concurrent_offer(experience, transcript, provenance):
+        return "同时执行组合营销，当前工作台无法将经营变化归因于单项价格。"
     if complex_offer(experience, transcript, provenance):
         return "经营描述涉及额外购买条件，不适用于单件推演。"
     if execution_contradicted(experience, transcript, include_notes=provenance == "ai"):

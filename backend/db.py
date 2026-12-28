@@ -9,6 +9,8 @@ from .evidence import demo_strategy_type, simulation_exclusion, simulation_price
 from .models import Experience, missing_fields
 
 ROOT = Path(__file__).resolve().parents[1]
+BINDING_MIGRATION = "stage03_1_product_eligibility"
+OFFER_MIGRATION = "stage03_2_offer_eligibility"
 
 
 class ProjectError(Exception):
@@ -54,17 +56,21 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+            for schema in ("schema.sql", "enterprise.sql", "smart.sql", "pilots.sql", "pilot_integrity.sql"):
+                db.executescript(Path(__file__).with_name(schema).read_text(encoding="utf-8"))
         from .seed import REGIONS, STORES
         with self.connect(write=True) as db:
             db.executemany("INSERT OR IGNORE INTO regions VALUES (?,?,?)", REGIONS)
             db.executemany("INSERT OR IGNORE INTO stores VALUES (?,?,?,?,?)", STORES)
             recheck_existing_prices(db)
+            recheck_existing_prices(db, BINDING_MIGRATION)
+            recheck_existing_prices(db, OFFER_MIGRATION)
+            from .pilot_adoption import retain_legacy_claims
+            retain_legacy_claims(db)
 
 
-def recheck_existing_prices(db):
+def recheck_existing_prices(db, marker="stage02_2_price_eligibility"):
     """旧版本的推演标记按新规则复核，保留已确认内容和历史快照。"""
-    marker = "stage02_2_price_eligibility"
     if db.execute("SELECT 1 FROM initialization WHERE name=?", (marker,)).fetchone():
         return
     rows = db.execute("SELECT * FROM experience_versions").fetchall()
@@ -100,14 +106,21 @@ def insert_version(db, experience_id, version, experience, transcript, provenanc
     )
 
 
-def region_progress(db, region):
+def region_progress(db, region, as_of=None):
     if not db.execute("SELECT 1 FROM regions WHERE id=?", (region,)).fetchone():
         raise ProjectError(404, "区域不存在。")
-    stores, total, eligible = db.execute(
-        """SELECT COUNT(DISTINCT e.store_id), COUNT(*), COALESCE(SUM(v.supports_simulation), 0)
-           FROM experiences e JOIN experience_versions v ON v.experience_id=e.id AND v.version=e.current_version
-           WHERE e.region_id=?""", (region,),
-    ).fetchone()
+    query = """SELECT COUNT(DISTINCT e.store_id), COUNT(*), COALESCE(SUM(v.supports_simulation), 0)
+               FROM experiences e JOIN experience_versions v ON v.experience_id=e.id
+               WHERE e.region_id=?"""
+    if as_of is None:
+        query += " AND v.version=e.current_version"
+        arguments = (region,)
+    else:
+        query += """ AND date(e.created_at,'+8 hours')<=?
+                     AND v.version=(SELECT MAX(h.version) FROM experience_versions h
+                                    WHERE h.experience_id=e.id AND date(h.updated_at,'+8 hours')<=?)"""
+        arguments = (region,as_of,as_of)
+    stores, total, eligible = db.execute(query,arguments).fetchone()
     requirements = [
         {"key": "stores", "label": "已贡献门店", "count": stores, "required": 2, "unit": "家", "reason": "至少需要 2 家不同门店贡献经验。"},
         {"key": "experiences", "label": "已确认经验", "count": total, "required": 2, "unit": "条", "reason": "至少需要 2 条当前有效的已确认经验。"},

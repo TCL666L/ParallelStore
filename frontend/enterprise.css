@@ -1,0 +1,30 @@
+
+.enterprise-profile { margin-bottom: 18px; }
+.profile-controls { display: flex; flex-wrap: wrap; gap: 10px; }
+.profile-controls label { min-width: 112px; }
+.profile-summary { margin: 12px 0; }
+.profile-summary h3 { margin: 0 0 5px; }
+.profile-summary small { color: #50685e; font-weight: 500; }
+.profile-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.profile-kpis div { border: 1px solid #dce8e1; padding: 10px; border-radius: 7px; }
+.profile-kpis dt, .profile-bars small { color: #53685f; font-size: .83rem; }
+.profile-kpis dd { margin: 4px 0 0; font-size: 1.04rem; font-weight: 650; overflow-wrap: anywhere; }
+.profile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.profile-chart { min-width: 0; border: 1px solid #dce8e1; border-radius: 7px; padding: 12px; margin: 0; }
+.profile-chart figcaption { font-weight: 650; margin-bottom: 8px; }
+.profile-chart > svg { display: block; width: 100%; }
+.chart-scale { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; color: #53685f; font-size: .74rem; }
+.profile-bars > div { display: grid; grid-template-columns: minmax(4rem, .6fr) minmax(32px, 1fr) minmax(0, 1.8fr); gap: 6px; align-items: center; margin: 6px 0; }
+.profile-bars svg { width: 100%; height: 8px; }
+.profile-campaigns { max-height: 240px; overflow: auto; }
+.profile-campaigns p { font-size: .85rem; padding: 6px 0; border-bottom: 1px solid #edf2ef; }
+.context-fields { margin: 10px 0; }
+.shared-panel { margin-top: 16px; }
+.shared-panel .filters { grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); }
+.shared-record { padding: 8px 0; border-bottom: 1px solid #dce8e1; }
+.shared-record h3 { margin: 5px 0; }
+@media (max-width: 850px) { .profile-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 570px) { .profile-controls, .profile-controls label { width: 100%; }
+  .profile-grid, .profile-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .profile-grid { grid-template-columns: minmax(0, 1fr); }
+}

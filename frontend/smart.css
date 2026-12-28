@@ -1,0 +1,40 @@
+
+#smart-panel { margin-bottom: 18px; }
+.smart-inputs, .smart-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.5fr) auto; align-items: end; gap: 12px; }
+.smart-filters { grid-template-columns: repeat(5, minmax(0, 1fr)); margin-top: 12px; }
+#smart-panel label { display: grid; gap: 6px; font-size: 13px; }
+#smart-panel select, #smart-panel input { width: 100%; min-width: 0; }
+#smart-panel details { margin: 12px 0; }
+#smart-panel summary { color: #205645; cursor: pointer; }
+.smart-result section { border-top: 1px solid #dce6e0; padding: 18px 0 8px; }
+.smart-result h3 { margin: 0 0 8px; }
+.smart-result .surface-head { margin-bottom: 8px; }
+.smart-strip, .smart-scenarios { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
+.smart-strip { grid-template-columns: repeat(3,minmax(0,1fr)); background: #f1f7f4; padding: 14px; border-radius: 9px; }
+#smart-panel dl { margin: 12px 0; }
+#smart-panel dt, .smart-scenario small, .smart-checks small, .smart-traces small { color: #526760; font-size: 12px; }
+#smart-panel dd { margin: 3px 0 0; overflow-wrap: anywhere; }
+.smart-scenario { border: 1px solid #dbe8e0; border-radius: 9px; padding: 14px; min-width: 0; }
+.smart-scenario:nth-child(3) { background: #edf7f0; border-color: #bfdccd; }
+.smart-scenario h4 { margin: 0 0 6px; font-size: 14px; }
+.smart-scenario strong { display: block; font-size: 22px; color: #195641; }
+.smart-scenario dl { display: grid; gap: 9px; }
+.smart-fit, .smart-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+.smart-fit span { background: #f3f7f5; border-radius: 7px; padding: 10px; }
+.smart-checks, .smart-traces, .smart-decision { margin: 10px 0 0; padding-left: 20px; }
+.smart-traces small { display: block; overflow-wrap: anywhere; }
+.smart-checks strong { color: #1a5e48; }
+.smart-checks strong[data-check="fail"] { color: #a23020; }
+.smart-checks strong[data-check="unknown"] { color: #785620; }
+#smart-history-list button { margin: 8px 8px 0 0; white-space: normal; text-align: left; }
+.smart-manual { margin-top: 18px; color: #365b4d; }
+@media (max-width: 1020px) {
+  .smart-inputs, .smart-filters { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .smart-select { grid-column: span 2; }
+}
+@media (max-width: 650px) {
+  .smart-inputs, .smart-filters, .smart-strip, .smart-scenarios { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .smart-select, #smart-run { grid-column: span 2; }
+  .smart-result .surface-head { display: block; }
+  .smart-actions { margin-bottom: 8px; }
+}

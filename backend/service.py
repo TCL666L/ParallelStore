@@ -5,7 +5,9 @@ from uuid import uuid4
 from .ai import ModelError, run_interview
 from .db import ProjectError, dump, get_experience, insert_version, now, validate_scope
 from .evidence import verify
-from .models import Evidence, LABELS, missing_fields
+from .experience_context import context_for_store, discard_changed_refs, record_manual_context, save_version_details, verify_context
+from .models import BusinessContext, Evidence, LABELS, missing_fields
+from .product_identity import binding
 
 
 def draft_view(row):
@@ -16,12 +18,15 @@ def draft_view(row):
         "experience": data, "missing_fields": missing_fields(data),
         "issues": json.loads(row["issues"]), "provenance": row["provenance"],
         "experience_id": row["experience_id"], "base_version": row["base_version"],
+        "allow_share": False, "link_history": bool(row["link_history"]),
     }
 
 
 def get_draft(db, draft_id, scope):
     validate_scope(db, scope, writable=True)
-    row = db.execute("SELECT * FROM drafts WHERE id=? AND scope=?", (draft_id, scope.model_dump_json())).fetchone()
+    row = db.execute("""SELECT d.*,
+        EXISTS(SELECT 1 FROM experience_history_links h WHERE h.experience_id=d.experience_id AND h.version=d.base_version) AS link_history
+        FROM drafts d WHERE d.id=? AND d.scope=?""", (draft_id, scope.model_dump_json())).fetchone()
     if not row:
         raise ProjectError(404, "在当前门店身份下找不到该草稿。")
     return row
@@ -82,6 +87,7 @@ def interview_step(database, provider, draft_id, request):
         revision = row["revision"] + 1
         questions = row["questions"]
         remaining = 0 if request.operation == "finish" else 2 - questions
+        known_store = context_for_store(db, request.scope)
         db.execute(
             "UPDATE drafts SET state='busy', revision=?, transcript=?, busy_until=?, updated_at=? WHERE id=?",
             (revision, dump(transcript), time.time() + 90, now(), draft_id),
@@ -89,7 +95,7 @@ def interview_step(database, provider, draft_id, request):
     # 网络调用在事务之外执行，正在等待的访谈不会锁住区域经验库。
     error, issues, data, state = None, [], None, "open"
     try:
-        reply, issues = run_interview(provider, transcript, remaining)
+        reply, issues = run_interview(provider, transcript, remaining, known_store)
         if reply.action == "ask":
             transcript.append({"role": "assistant", "text": reply.question})
             questions += 1
@@ -145,8 +151,13 @@ def confirm_draft(database, draft_id, request):
             for key, refs in experience.evidence.items():
                 if getattr(experience, key) != previous.get(key) and [ref.model_dump() for ref in refs] == previous.get("evidence", {}).get(key):
                     del evidence[key]
-            experience = experience.model_copy(update={"evidence": evidence})
-        issues = verify(experience, transcript, require_grounding=row["provenance"] == "ai")
+            prior_context = previous.get("business_context")
+            context = discard_changed_refs(experience.business_context, BusinessContext.model_validate(prior_context) if prior_context else None)
+            experience = experience.model_copy(update={"evidence": evidence, "business_context": context})
+        ai_source = row["provenance"] == "ai"
+        issues = verify(experience, transcript, require_grounding=ai_source)
+        issues.extend(verify_context(experience.business_context, transcript, ai_source))
+        issues.extend(binding(experience)[1])
         if issues:
             raise ProjectError(422, "确认前请复核以下内容。" + " ".join(issues))
         if row["provenance"] == "manual":
@@ -175,7 +186,8 @@ def confirm_draft(database, draft_id, request):
                 transcript.append({"role": "note", "text": "\n".join(lines)})
                 for field, line in fields:
                     evidence[field] = [Evidence(turn=len(transcript), quote=line)]
-            experience = experience.model_copy(update={"evidence": evidence})
+            context = record_manual_context(experience.business_context, transcript)
+            experience = experience.model_copy(update={"evidence": evidence, "business_context": context})
         version = 1
         if row["experience_id"]:
             experience_id = row["experience_id"]
@@ -189,6 +201,7 @@ def confirm_draft(database, draft_id, request):
             db.execute("INSERT INTO experiences VALUES (?,?,?,?,1,0,?)",
                        (experience_id, request.scope.region, request.scope.store_id, request.scope.manager_id, stamp))
         insert_version(db, experience_id, version, experience, transcript, row["provenance"], stamp)
+        save_version_details(db, request, experience_id, version, row["base_version"], transcript, row["provenance"])
         db.execute(
             "UPDATE drafts SET state='confirmed', experience_id=?, revision=revision+1, updated_at=? WHERE id=?",
             (experience_id, stamp, draft_id),

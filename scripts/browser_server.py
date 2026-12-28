@@ -1,11 +1,15 @@
-"""Chromium 测试服务，默认使用模型测试替身。"""
+"""Chromium 回归验收服务，默认使用明确标记的模型测试替身。"""
 import json
 import os
+import re
+
+import httpx
 
 from backend.ai import DeepSeek
 from backend.app import create_app
 from backend.business_analysis import ANALYSIS_PROMPT, direction
 from backend.db import ROOT
+from backend.weather import Weather
 
 
 class BrowserProvider(DeepSeek):
@@ -17,10 +21,17 @@ class BrowserProvider(DeepSeek):
 
     @property
     def configured(self):
-        return super().configured if self.live_business or self.live_interview else True
+        return bool(self.key) if self.live_business or self.live_interview else True
 
     def complete(self, messages):
         if messages[0]["content"] != ANALYSIS_PROMPT:
+            payload = json.loads(messages[1]["content"])
+            if "guidance" in payload:
+                return json.dumps({
+                    "strategy": payload["strategy"], "recommendation": payload["context"]["decision"],
+                    "activity_ids": [x["activity"] for x in payload["context"]["activities"][:1]],
+                    "focus": ["margin","stock","compare"],"explanation":list(payload["local_facts"])},
+                )
             return super().complete(messages) if self.live_interview else self.interview_fixture(messages)
         if self.live_business:
             return super().complete(messages)
@@ -36,7 +47,18 @@ class BrowserProvider(DeepSeek):
         if len(turns) == 1:
             return json.dumps({"action": "ask", "question": "当时对旧款羽绒服打了几折？"}, ensure_ascii=False)
         source = {"turn": 1, "quote": "我给积压的旧款厚羽绒服打折"}
-        fields = {"title": "旧款羽绒服促销", "category": "价格促销",
+        match = re.search(r"实际执行从(\d{4}-\d{2}-\d{2})至(\d{4}-\d{2}-\d{2})", turns[0]["text"])
+        dates = [{"turn": 1, "quote": match[0]}]
+        weather = [{"turn": 1, "quote": "仅晴天执行"}]
+        metadata = {"product_id": "SKU-DOWN", "category_id": "down",
+                    "executed_from": match[1], "executed_to": match[2],
+                    "weather": "sunny", "weather_requirement": "required",
+                    "evidence": {"executed_from": dates, "executed_to": dates, "weather": weather,
+                                 "weather_requirement": weather, "product_id": [source], "category_id": [source]}}
+        if "不在雨天执行" in turns[0]["text"]:
+            metadata["weather"] = "rain"
+            metadata["evidence"]["weather"] = [{"turn": 1, "quote": "雨天"}]
+        fields = {"business_context": metadata, "title": "旧款羽绒服促销", "category": "价格促销",
                   "product": "厚羽绒服", "action": "我给积压的旧款厚羽绒服打折",
                   "discount_pct": 90, "strategy_type": "unit_discount", "execution_status": "active"}
         evidence = {key: [source] for key in ("title", "category", "product", "action")}
@@ -58,4 +80,22 @@ class BrowserProvider(DeepSeek):
         }
 
 
-app = create_app(provider=BrowserProvider())
+def offline_weather(url, **kwargs):
+    raise httpx.ConnectTimeout("Chromium offline weather fixture", request=httpx.Request("GET",url))
+
+
+app = create_app(provider=BrowserProvider(),weather=Weather(offline_weather))
+
+
+if __name__ == "__main__":
+    import argparse
+    import asyncio
+    import uvicorn
+
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port",required=True,type=int)
+    port=parser.parse_args().port
+    # Python 3.8 Windows Proactor 在刻意中止请求时可能报告已关闭连接的回调异常。
+    if os.name=="nt":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    uvicorn.run(app,host="127.0.0.1",port=port)

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 
 import httpx
@@ -7,6 +8,8 @@ from dotenv import dotenv_values
 from pydantic import ValidationError
 
 from .evidence import verify
+from .experience_context import verify_context
+from .product_identity import binding
 from .models import ModelReply
 from .prompts import INTERVIEW_PROMPT, REPLY_SCHEMA
 
@@ -18,7 +21,8 @@ class ModelError(Exception):
 
 
 class DeepSeek:
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, response_observer=None):
+        self.response_observer = response_observer
         local = dotenv_values(directory / ".env", interpolate=False, encoding="utf-8-sig")
 
         def get(name, default=""):
@@ -58,17 +62,22 @@ class DeepSeek:
             choice = response.json()["choices"][0]
             content = choice["message"]["content"]
             finish_reason = choice.get("finish_reason")
+            if self.response_observer is not None:
+                self.response_observer(content if isinstance(content, str) else None, finish_reason)
             return content if finish_reason == "stop" and isinstance(content, str) else ""
         except (ValueError, TypeError, KeyError, IndexError):
             return ""
 
 
-def run_interview(provider, transcript, remaining):
+def run_interview(provider, transcript, remaining, known_store=None):
     # 每次发送完整访谈，包括已问过的问题，避免下一轮丢失语境。
     turns = [{"turn": index, **message} for index, message in enumerate(transcript, 1)]
+    context = {"remaining_questions": remaining, "transcript": turns}
+    if known_store:
+        context["known_store"] = known_store
     base = [
         {"role": "system", "content": INTERVIEW_PROMPT + "\nJSON Schema:\n" + REPLY_SCHEMA},
-        {"role": "user", "content": json.dumps({"remaining_questions": remaining, "transcript": turns}, ensure_ascii=False)},
+        {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
     ]
     feedback = ""
     for _ in range(2):
@@ -80,8 +89,27 @@ def run_interview(provider, transcript, remaining):
                 feedback = "已结束访谈或追问额度为零，请提取草稿，未知项填 null。"
                 continue
             if reply.action == "ask":
+                if len(re.findall(r"[？?]", reply.question)) > 2:
+                    feedback = "每轮最多问两个相关问题，优先询问影响适用性和历史核验的条件。"
+                    continue
                 return reply, []
-            issues = verify(reply.experience, transcript, require_grounding=True)
+            card = reply.experience
+            auxiliary = {key: refs for key, refs in card.evidence.items()
+                         if key in ("execution_status", "strategy_type")}
+            sources = {index: turn["text"] for index, turn in enumerate(transcript, 1)
+                       if turn["role"] == "manager" or turn.get("manager_supplement")}
+            bad_auxiliary = [key for key, refs in auxiliary.items()
+                             if getattr(card, key) is None or any(ref.quote not in sources.get(ref.turn, "") for ref in refs)]
+            if auxiliary:
+                # 模型可补充状态和分类的引文。本地卡片继续沿用原有可编辑依据字段。
+                card = card.model_copy(update={"evidence": {key: refs for key, refs in card.evidence.items()
+                                                           if key not in auxiliary}})
+                reply = reply.model_copy(update={"experience": card})
+            issues = verify(card, transcript, require_grounding=True)
+            if bad_auxiliary:
+                issues.append("策略执行状态或类型的补充引文无对应店长原文，请由店长核对状态与类型。")
+            issues.extend(verify_context(reply.experience.business_context, transcript, True))
+            issues.extend(binding(reply.experience)[1])
             return reply, issues
         except ValidationError as error:
             feedback = "；".join(

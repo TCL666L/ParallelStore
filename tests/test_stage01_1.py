@@ -3,7 +3,7 @@ import json
 import pytest
 
 from backend.db import Database
-from test_experiences import confirm, extracted, progress, record, start, submit, system
+from test_stage01 import confirm, extracted, progress, record, start, submit, system
 
 
 def quoted_card(source, field, value, action="调整外套促销", turn=1, first=None, **fields):

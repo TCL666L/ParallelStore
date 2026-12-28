@@ -1,4 +1,5 @@
 import json
+from datetime import date
 
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,13 +11,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .ai import DeepSeek
-from . import contributions, operations
+from . import contributions, enterprise, experience_context, operations, pilot_trials, smart
+from .weather import Weather
 from .db import CURRENT_ROWS, ROOT, Database, ProjectError, database_path, experience_row, get_experience, region_progress
-from .models import Category, Confirm, DraftRevision, Interview, LABELS, Scope, StartDraft
+from .models import Category, Confirm, DraftRevision, Experience, Interview, LABELS, Scope, StartDraft
 from .service import confirm_draft, interview_step, make_draft, resume_draft, transition_draft
 
 
-def create_app(path: Optional[Path] = None, provider=None):
+def create_app(path: Optional[Path] = None, provider=None, weather=None):
     database = Database(path or database_path())
     model = provider if provider is not None else DeepSeek(ROOT)
 
@@ -25,7 +27,7 @@ def create_app(path: Optional[Path] = None, provider=None):
         database.initialize()
         yield
 
-    app = FastAPI(title="平行门店", version="2.0.0", description="AI 经验中心、平行门店推演与贡献复核", lifespan=lifespan)
+    app = FastAPI(title="平行门店", version="5.1.0", description="AI 经验中心、平行门店推演与贡献复核", lifespan=lifespan)
 
     @app.exception_handler(ProjectError)
     async def project_error(_request: Request, error: ProjectError):
@@ -54,10 +56,15 @@ def create_app(path: Optional[Path] = None, provider=None):
                 )]
         return {"regions": regions, "model_configured": model.configured}
 
-    @app.get("/api/regions/{region}/progress")
-    def progress(region: str):
+    @app.get("/api/products")
+    def products():
         with database.connect() as db:
-            return region_progress(db, region)
+            return enterprise.product_catalog(db)
+
+    @app.get("/api/regions/{region}/progress")
+    def progress(region: str, as_of: Optional[date] = None):
+        with database.connect() as db:
+            return region_progress(db, region, as_of)
 
     @app.get("/api/regions/{region}/simulation")
     def simulation(region: str):
@@ -99,6 +106,9 @@ def create_app(path: Optional[Path] = None, provider=None):
         with database.connect() as db:
             row = get_experience(db, region, experience_id, version)
             result = experience_row(row, detail=True)
+            result.update(experience_context.version_details(db, experience_id, row["version"],
+                                                                   Experience.model_validate_json(row["data"]), row["store_id"]))
+            result["reliability"] = pilot_trials.reliability(db,experience_id,row["version"])
             result["versions"] = [dict(item) for item in db.execute(
                 "SELECT version, updated_at FROM experience_versions WHERE experience_id=? ORDER BY version DESC",
                 (experience_id,),
@@ -136,10 +146,20 @@ def create_app(path: Optional[Path] = None, provider=None):
 
     @app.post("/api/drafts/{draft_id}/confirm", status_code=201)
     def confirm(draft_id: str, request: Confirm):
-        return experience_row(confirm_draft(database, draft_id, request), detail=True)
+        row = confirm_draft(database, draft_id, request)
+        result = experience_row(row, detail=True)
+        with database.connect() as db:
+            result.update(experience_context.version_details(db, row["id"], row["version"],
+                                                                   Experience.model_validate_json(row["data"]), row["store_id"]))
+        return result
 
     app.include_router(operations.router(database, model))
     app.include_router(contributions.router(database))
+    weather_tool = weather if weather is not None else Weather()
+    app.include_router(pilot_trials.router(database,weather_tool.clock))
+    app.include_router(enterprise.router(database))
+    app.include_router(smart.router(database, model, weather_tool))
+    app.include_router(experience_context.router(database))
 
     @app.get("/", include_in_schema=False)
     def home():

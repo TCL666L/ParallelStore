@@ -3,7 +3,7 @@ import json
 import pytest
 
 from backend.db import Database
-from test_experiences import M1, confirm, extracted, progress, record, start, submit, system
+from test_stage01 import M1, confirm, extracted, progress, record, start, submit, system
 
 MANUAL_CONFLICTS = [
     ("外套不打折", 85),

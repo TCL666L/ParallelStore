@@ -1,7 +1,7 @@
 // 使用本机 Chromium 与 Node.js WebSocket。验收数据始终写入临时 SQLite。
 import assert from "node:assert/strict";
 import {spawn, spawnSync} from "node:child_process";
-import {existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
@@ -12,8 +12,8 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
 const live = args.includes("--live");
 const businessLive = args.includes("--business-live");
-const screenshotDirectory = args.find(arg => !arg.startsWith("--"));
-const screenshots = screenshotDirectory ? resolve(screenshotDirectory) : null;
+const delayedConfirm = args.includes("--race-special");
+const screenshots = resolve(args.find(arg => !arg.startsWith("--")) || join(root, "review", "screenshots", "stage05_1"));
 const temporary = mkdtempSync(join(tmpdir(), "parallelstore-browser-"));
 const python = process.env.PARALLELSTORE_PYTHON || "python";
 const env = {...process.env, PARALLELSTORE_DB: join(temporary, "acceptance.sqlite3"), PYTHONIOENCODING: "utf-8",
@@ -138,7 +138,6 @@ class BrowserConnection {
   }
 
   async picture(filename) {
-    if (!screenshots) return;
     const response = await this.send("Page.captureScreenshot", {format: "png", captureBeyondViewport: false});
     writeFileSync(join(screenshots, filename), Buffer.from(response.data, "base64"));
   }
@@ -150,11 +149,20 @@ try {
   assert.equal(typeof WebSocket, "function", "Use Node.js 22 or later.");
   const executable = chromePath();
   assert(executable, "Configure CHROME_PATH to an installed Chromium browser.");
-  const seeded = spawnSync(python, ["-m", "backend.seed"], {cwd: root, env, encoding: "utf8", windowsHide: true});
+  const legacyPath = process.env.PARALLELSTORE_STAGE04_LEGACY_DB;
+  const legacyManifest = process.env.PARALLELSTORE_STAGE04_MANIFEST;
+  if (legacyPath || legacyManifest) {
+    assert(legacyPath && legacyManifest, "Set both paths to the isolated Stage 04 migration fixture.");
+    copyFileSync(legacyPath, env.PARALLELSTORE_DB);
+  }
+  const seeded = spawnSync(python, ["-m", "backend.enterprise_seed", "--as-of", "2026-12-26"], {cwd: root, env, encoding: "utf8", windowsHide: true});
   assert.equal(seeded.status, 0, seeded.stderr || seeded.error?.message);
+  const adopted = spawnSync(python, ["-m","scripts.pilot_adoption_check","--browser"],
+    {cwd:root,env,encoding:"utf8",windowsHide:true});
+  assert.equal(adopted.status,0,adopted.stderr || adopted.error?.message);
   const port = await freePort();
   const origin = "http://127.0.0.1:" + port;
-  server = spawn(python, ["-m", "uvicorn", "scripts.browser_server:app", "--host", "127.0.0.1", "--port", String(port)],
+  server = spawn(python, ["-m", "scripts.browser_server", "--port", String(port)],
     {cwd: root, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"]});
   server.stderr.on("data", chunk => { serverLog += chunk.toString(); });
   await until(async () => {
@@ -162,8 +170,6 @@ try {
     catch { return false; }
   }, "independent test server");
 
-  const config = await fetch(origin + "/api/config").then(response => response.json());
-  assert(config.model_configured, "Configure DEEPSEEK_API_KEY to run an online Chromium check.");
   const candidates = await fetch(origin + "/api/regions/beijing/strategies?product=" + encodeURIComponent("羽绒服"))
     .then(response => response.json());
   const nine = candidates.find(item => item.id === "PS-BJ-001" && item.matched);
@@ -189,11 +195,33 @@ try {
   await browser.send("Page.enable");
   await browser.send("Emulation.setDeviceMetricsOverride", {width: 1440, height: 960, deviceScaleFactor: 1, mobile: false});
   await browser.send("Page.navigate", {url: origin});
-  if (screenshots) mkdirSync(screenshots, {recursive: true});
+  mkdirSync(screenshots, {recursive: true});
   await browser.text("#page-title", "AI 经验中心");
   await browser.text("#progress-status", "已开放");
   assert(await browser.page(() => !document.documentElement.scrollWidth || document.documentElement.scrollWidth <= innerWidth));
   await browser.picture("01-overview.png");
+  await browser.click("#nav-simulation");
+  const allStores = {beijing: ["bj-xidan", "bj-wangjing"], east: ["ec-xujiahui", "ec-hubin"], south: ["sc-tianhe", "sc-nanshan"]};
+  for (const [region, stores] of Object.entries(allStores)) {
+    await browser.readyControl("#region");
+    if (await browser.page(() => document.querySelector("#region").value) !== region) await browser.change("#region", region);
+    await browser.readyControl("#profile-store");
+    for (const store of stores) {
+      await browser.change("#profile-store", store);
+      await until(() => browser.page(id => document.querySelector("#profile-output")?.dataset.store === id &&
+        document.querySelectorAll("#profile-output figure").length === 4, store), "profile " + store);
+    }
+  }
+  await browser.text("#content", "区域模拟尚未开放");
+  for (const days of ["7", "90", "365", "30"]) {
+    await browser.change("#profile-period", days);
+    await until(() => browser.page(count => document.querySelector("#profile-output")?.dataset.days === count, days), "period " + days);
+  }
+  await browser.picture("09-store-profile.png");
+  const lastDay = await browser.page(() => document.querySelector("#profile-window").textContent.match(/\d{4}-\d{2}-\d{2}/g).at(-1));
+  const firstDay = new Date(Date.parse(lastDay) - 2*86400000).toISOString().slice(0,10);
+  await browser.click("#nav-center");
+
 
   await browser.change("#region", "east");
   await browser.text("#progress-region", "华东区");
@@ -322,54 +350,144 @@ try {
   await browser.click("#nav-center");
   await browser.text("#content", "记录一线经营经验");
   assert(await browser.page(() => document.documentElement.scrollWidth <= innerWidth), "Horizontal overflow at 390 px");
-  await browser.send("Emulation.setDeviceMetricsOverride", {width: 1440, height: 960, deviceScaleFactor: 1, mobile: false});
-  await browser.readyControl("#chat-message");
-  await browser.change("#chat-message", "去年冬天厚羽绒服滞销。库存超过一百件才做促销。我给积压的旧款厚羽绒服打折。新品不参加。店长观察到顾客更愿意试穿。");
-  await browser.click("#composer button[type=submit]");
-  await browser.text("#chat-window .chat-message.assistant", "AI 追问", 70000);
-  await browser.readyControl("#chat-message");
-  await browser.change("#chat-message", "九折");
-  await browser.click("#composer button[type=submit]");
-  await browser.text("#content h2", "确认经验卡片", 70000);
-  assert.equal(await browser.page(() => document.querySelector("[name=discount_pct]").value), "90");
-  const review = await browser.page(() => [...document.querySelectorAll(".banner.error li")].map(item => item.textContent));
-  if (review.some(text => text.startsWith("适用场景："))) {
-    await browser.change("#experience-form [name=scenario]", "");
-    await browser.page(() => {
-      for (const input of document.querySelectorAll("[data-turn=scenario],[data-quote=scenario]")) input.value = "";
-    });
+  const config = await fetch(origin + "/api/config").then(response => response.json());
+  if (config.model_configured) {
+    await browser.send("Emulation.setDeviceMetricsOverride", {width: 1440, height: 960, deviceScaleFactor: 1, mobile: false});
+    await browser.readyControl("#chat-message");
+    await browser.change("#chat-message", "去年冬天厚羽绒服滞销。库存超过一百件才做促销。我给积压的旧款厚羽绒服打折。新品不参加。店长观察到顾客更愿意试穿。仅晴天执行。" + (live ? "" : "不在雨天执行。") + "实际执行从" + firstDay + "至" + lastDay + "。");
+    await browser.click("#composer button[type=submit]");
+    await browser.text("#chat-window .chat-message.assistant", "AI 追问", 70000);
+    await browser.readyControl("#chat-message");
+    await browser.change("#chat-message", "九折");
+    await browser.click("#composer button[type=submit]");
+    await browser.text("#content h2", "确认经验卡片", 70000);
+    assert.equal(await browser.page(() => document.querySelector("[name=discount_pct]").value), "90");
+    const review = await browser.page(() => [...document.querySelectorAll(".banner.error li")].map(item => item.textContent));
+    if (review.some(text => text.startsWith("适用场景："))) {
+      await browser.change("#experience-form [name=scenario]", "");
+      await browser.page(() => {
+        for (const input of document.querySelectorAll("[data-turn=scenario],[data-quote=scenario]")) input.value = "";
+      });
+    }
+    if (review.some(text => text.startsWith("经营动作："))) {
+      await browser.page(() => {
+        const turns = [...document.querySelectorAll("[data-turn=action]")];
+        const quotes = [...document.querySelectorAll("[data-quote=action]")];
+        const quote = "我给积压的旧款厚羽绒服打折。";
+        if (!quotes.some(input => input.value.includes(quote))) {
+          const vacant = quotes.findIndex(input => !input.value);
+          if (vacant < 0) throw new Error("经营动作没有可补录的原文依据位置。");
+          turns[vacant].value = "1";
+          quotes[vacant].value = quote;
+        }
+      });
+    }
+    if (review.length) console.log("Browser draft review:", JSON.stringify(review));
+    await browser.change("#experience-form [name=execution_status]", "active");
+    await browser.change("#experience-form [name=strategy_type]", "unit_discount");
+    if (!live) {
+      assert.equal(await browser.page(() => document.querySelector('[name="ctx-weather_requirement"]').value), "required");
+      await browser.text("#content", "适用天气缺少支持该字段的原文");
+      await browser.click("#experience-form [name=confirmed]");
+      await browser.click("#confirm-draft");
+      await browser.text("#editor-error", "适用天气缺少支持该字段的原文");
+      await browser.picture("15-grounding-rejected.png");
+      await browser.change('[name="ctx-weather"]', "sunny");
+      await browser.click("#context-editor details summary");
+      await browser.change('[data-ctx-quote="weather"]', "仅晴天执行");
+      await browser.click("#experience-form [name=confirmed]");
+      await browser.text("#history-preview", "3 个商品日");
+      await browser.readyControl('[name="link_history"]');
+      await browser.click('[name="link_history"]');
+      await browser.click('[name="allow_share"]');
+      await browser.picture("10-history-link.png");
+    }
+    await browser.click("#experience-form [name=confirmed]");
+    await browser.click("#confirm-draft");
+    await until(() => browser.page(() => {
+      const error = document.querySelector("#editor-error");
+      if (error && !error.hidden) throw new Error(error.textContent);
+      return document.querySelector("#dialog-content")?.textContent.includes("AI 提取，经店长确认");
+    }), "real DeepSeek confirmation");
+    if (!live) await browser.text("#linked-history", "3 个商品日");
+    await browser.click("#close-detail");
+    console.log(live ? "Real browser DeepSeek interview: PASS." : "Browser interview, explicit test fixture: PASS.");
+  } else {
+    console.log(live ? "Real browser DeepSeek interview: SKIPPED (missing DEEPSEEK_API_KEY)."
+      : "Real browser DeepSeek interview: not requested in this browser run.");
   }
-  if (review.some(text => text.startsWith("经营动作："))) {
-    await browser.page(() => {
-      const turns = [...document.querySelectorAll("[data-turn=action]")];
-      const quotes = [...document.querySelectorAll("[data-quote=action]")];
-      const quote = "我给积压的旧款厚羽绒服打折。";
-      if (!quotes.some(input => input.value.includes(quote))) {
-        const vacant = quotes.findIndex(input => !input.value);
-        if (vacant < 0) throw new Error("经营动作没有可补录的原文依据位置。");
-        turns[vacant].value = "1";
-        quotes[vacant].value = quote;
-      }
-    });
-  }
-  await browser.change("#experience-form [name=execution_status]", "active");
-  await browser.change("#experience-form [name=strategy_type]", "unit_discount");
-  await browser.click("#experience-form [name=confirmed]");
-  await browser.click("#confirm-draft");
-  await until(() => browser.page(() => {
-    const error = document.querySelector("#editor-error");
-    if (error && !error.hidden) throw new Error(error.textContent);
-    return document.querySelector("#dialog-content")?.textContent.includes("AI 提取，经店长确认");
-  }), "interview confirmation");
-  console.log(live ? "Real browser DeepSeek interview: PASS." : "Browser interview, explicit test fixture: PASS.");
   await browser.send("Emulation.setDeviceMetricsOverride", {width: 1440, height: 1160, deviceScaleFactor: 1, mobile: false});
   await browser.readyControl("#region");
   await browser.change("#region", "beijing");
   await browser.readyControl("#role");
   await browser.change("#role", "regional");
+  await browser.readyControl("#role");
+  if (!live) {
+    await browser.click("#nav-center");
+    await browser.readyControl("#tab-library");
+    await browser.click("#tab-library");
+    await browser.click(".shared-panel > summary");
+    await browser.readyControl("#shared-filters [name=region]");
+    await browser.change("#shared-filters [name=region]", "south");
+    await browser.change("#shared-filters [name=category]", "down");
+    await browser.click("#shared-filters button");
+    await browser.text("#shared-results", "旧款羽绒服促销");
+    await browser.text("#shared-results", "必须满足");
+    assert(!(await browser.page(() => document.querySelector("#shared-results").textContent.includes("3 个商品日"))));
+    await browser.picture("11-shared-strategies.png");
+  }
+  if (!live) {
+    const entry = await fetch(origin + "/api/regions/south/experiences").then(r => r.json())
+      .then(rows => rows.find(row => row.title === "旧款羽绒服促销"));
+    assert(entry);
+    await browser.change("#region", "south");
+    await browser.readyControl("#region");
+    await browser.change("#role", "manager");
+    await browser.readyControl("#store");
+    await browser.change("#store", entry.store_id);
+    await browser.readyControl("#tab-library");
+    await browser.click("#tab-library");
+    const detail = '[data-detail="' + entry.id + '"]';
+    await browser.readyControl(detail);
+    await browser.click(detail);
+    await browser.readyControl("#edit-experience");
+    await browser.click("#edit-experience");
+    await browser.text("#content h2", "更新经验");
+    assert(!(await browser.page(() => document.querySelector('[name="allow_share"]').checked)));
+    await browser.change('[name="execution_status"]', "active");
+    await browser.change('[name="strategy_type"]', "unit_discount");
+    await browser.click('[name="confirmed"]');
+    await browser.click("#confirm-draft");
+    await browser.text("#dialog-content .section-head p", "V2");
+    await browser.click("#close-detail");
+    const latest = await fetch(origin + "/api/regions/south/experiences/" + entry.id).then(response => response.json());
+    assert.equal(latest.version, 2);
+    assert.equal(latest.allow_share, false);
+    await browser.change("#region", "beijing");
+    await browser.readyControl("#role");
+    await browser.change("#role", "regional");
+    await browser.readyControl("#role");
+    await browser.readyControl("#tab-library");
+    await browser.click("#tab-library");
+    await browser.click(".shared-panel > summary");
+    await browser.readyControl("#shared-filters button");
+    await browser.change("#shared-filters [name=region]", "south");
+    await browser.change("#shared-filters [name=category]", "down");
+    await browser.click("#shared-filters button");
+    await browser.text("#shared-results", "没有符合条件的共享经验");
+    await browser.picture("14-share-withdrawn.png");
+  }
   await browser.readyControl("#nav-simulation");
   await browser.click("#nav-simulation");
   await browser.text("#content", "平行门店对比");
+  await browser.text("#store-card-2", "85% 实付");
+  await browser.change("#rate-range-0", "30");
+  await browser.text("#store-card-1", "¥3,900");
+  await browser.change("#profile-store", "bj-wangjing");
+  await until(() => browser.page(() => document.querySelector("#profile-output")?.dataset.store === "bj-wangjing"), "target switch");
+  await browser.text("#store-card-1", "¥3,600");
+  await browser.change("#profile-store", "bj-xidan");
+  await until(() => browser.page(() => document.querySelector("#profile-output")?.dataset.store === "bj-xidan"), "target switch back");
   await browser.text("#store-card-2", "85% 实付");
   await browser.page(() => {
     const native = window.fetch.bind(window);
@@ -446,7 +564,7 @@ try {
   assert.equal(await browser.page(() => document.querySelector(".selected-point").dataset.gross), "3900");
   await browser.page(() => document.querySelector("#sensitivity-chart").scrollIntoView({block: "center"}));
   await browser.picture("07-sensitivity.png");
-  if (!businessLive) {
+  if (!live && !businessLive) {
     await browser.click("#analyze-simulation");
     await browser.text("#analysis-output", "计算结果已保留");
     await browser.text("#store-card-1", "¥3,900");
@@ -563,7 +681,414 @@ try {
   await browser.text("#content", "平行门店对比");
   assert(await browser.page(() => document.documentElement.scrollWidth <= innerWidth));
 
-  const expectedAnalysisFailure = !businessLive;
+  // 用活动接口给出与当前验收库一致的实际执行窗口，四种结果都由卡片预览请求核验。
+  await browser.send("Emulation.setDeviceMetricsOverride", {width: 1440, height: 1070, deviceScaleFactor: 1, mobile: false});
+  await browser.change("#region", "beijing");
+  await browser.readyControl("#role");
+  await browser.change("#role", "manager");
+  await browser.readyControl("#nav-center");
+  await browser.click("#nav-center");
+  await browser.readyControl("#top-manual");
+  await browser.click("#top-manual");
+  await browser.readyControl("#experience-form [name=title]");
+  const cases = await fetch(origin + "/api/regions/beijing/stores/bj-xidan/history/marketing?product_id=SKU-DOWN").then(r => r.json());
+  const known = cases.filter(row => row.implemented && !row.concurrent && row.discount_pct===90 && row.net_units>0).at(-1);
+  assert(known);
+  await browser.change('[name="title"]', "核对合成九折活动");
+  await browser.change('[name="category"]', "价格促销");
+  await browser.change('[name="product"]', "旧款羽绒服");
+  await browser.change('[name="action"]', "给旧款羽绒服打九折");
+  await browser.change('[name="strategy_type"]', "unit_discount");
+  await browser.change('[name="execution_status"]', "active");
+  await browser.change('[name="discount_pct"]', "90");
+  await browser.click("#context-editor > summary");
+  await browser.change('[name="ctx-product_id"]', "SKU-DENIM");
+  await browser.change('[name="ctx-category_id"]', "denim");
+  await browser.change('[name="ctx-executed_from"]', known.starts_on);
+  await browser.change('[name="ctx-executed_to"]', known.ends_on);
+  await browser.text("#history-preview", "与所选标准商品");
+  assert(await browser.page(() => document.querySelector('[name="link_history"]').disabled));
+  await browser.click('[name="confirmed"]');
+  await browser.click("#confirm-draft");
+  await browser.text("#editor-error", "与所选标准商品");
+  await browser.change('[name="ctx-product_id"]', "SKU-DOWN");
+  await browser.change('[name="ctx-category_id"]', "down");
+  await browser.text("#history-preview", "执行记录匹配");
+  await browser.picture("12-history-match.png");
+  await browser.change('[name="action"]', "旧款羽绒服第二件打九折");
+  await browser.text("#history-preview", "复杂促销");
+  assert(await browser.page(() => Boolean(document.querySelector('#history-preview [data-history-status="conflict"]'))));
+  await browser.picture("16-complex-offer.png");
+  await browser.change('[name="action"]', "旧款羽绒服九折，同时发放会员券");
+  await browser.text("#history-preview", "仅同期经营记录");
+  await browser.click('[name="link_history"]');
+  await browser.click("#confirm-draft");
+  await browser.text("#linked-history", "仅同期经营记录");
+  await browser.click("#close-detail");
+  await browser.click("#top-manual");
+  await browser.readyControl('#experience-form [name="title"]');
+  await browser.change('[name="title"]', "核对不可归因的历史条件");
+  await browser.change('[name="category"]', "价格促销");
+  await browser.change('[name="product"]', "旧款羽绒服");
+  await browser.change('[name="action"]', "给旧款羽绒服打九折");
+  await browser.change('[name="strategy_type"]', "unit_discount");
+  await browser.change('[name="execution_status"]', "active");
+  await browser.change('[name="discount_pct"]', "90");
+  await browser.click("#context-editor > summary");
+  await browser.change('[name="ctx-product_id"]', "SKU-DOWN");
+  await browser.change('[name="ctx-category_id"]', "down");
+  await browser.change('[name="ctx-executed_from"]', known.starts_on);
+  await browser.change('[name="ctx-executed_to"]', known.ends_on);
+  await browser.change('[name="ctx-required_conditions"]', "期初库存至少1件且仅限会员");
+  await browser.text("#history-preview", "仅限会员");
+  assert(await browser.page(() => Boolean(document.querySelector('#history-preview [data-history-status="period_only"]'))));
+  await browser.change('[name="ctx-required_conditions"]', "");
+  await browser.change('[name="trigger"]', "气温不超过零下三十度");
+  await browser.text("#history-preview", "历史温度不符合");
+  await browser.picture("17-hard-condition.png");
+  await browser.change('[name="trigger"]', "");
+  await browser.change('[name="discount_pct"]', "85");
+  await browser.change('[name="action"]', "给旧款羽绒服打八五折");
+  await browser.text("#history-preview", "实际成交价格与经验价格不符");
+  assert(await browser.page(() => Boolean(document.querySelector('#history-preview [data-history-status="conflict"]'))));
+  await browser.picture("13-history-conflict.png");
+  await browser.change('[name="execution_status"]', "unknown");
+  await browser.change('[name="discount_pct"]', "");
+  await browser.text("#history-preview", "仅同期经营记录");
+  await browser.change('[name="ctx-executed_from"]', "2020-01-04");
+  await browser.change('[name="ctx-executed_to"]', "2020-01-06");
+  await browser.text("#history-preview", "无历史记录");
+  await browser.click("#cancel-draft");
+  await browser.readyControl("#top-manual");
+
+  // 在真实页面记录预览请求。专项模式在服务端已经确认后延迟浏览器收到响应。
+  await browser.page(delayMs => {
+    const nativeFetch=window.fetch.bind(window);
+    window.historyRace={sent:0, delayMs, hold:false, aborted:false};
+    window.fetch=async (...args) => {
+      const path=String(args[0]), race=window.historyRace;
+      const isPreview=path.endsWith("/experience-history-preview");
+      const hold=isPreview && race.hold;
+      if (isPreview) {
+        race.sent++;
+        if (hold) race.hold=false;
+      }
+      const answer=await nativeFetch(...args);
+      if (hold) {
+        const signal=args[1]?.signal;
+        await new Promise(resolve => { race.release=resolve; });
+        race.aborted=Boolean(signal?.aborted);
+      }
+      if (race.delayMs && path.endsWith("/confirm") && answer.ok) {
+        await new Promise(resolve=>setTimeout(resolve,race.delayMs));
+      }
+      return answer;
+    };
+  },delayedConfirm ? 350 : 0);
+
+  async function raceDraft(title) {
+    await browser.readyControl("#top-manual");
+    await browser.click("#top-manual");
+    await browser.readyControl('[name="title"]');
+    for (const [key,value] of Object.entries({title,category:"价格促销",product:"旧款羽绒服",
+      action:"给旧款羽绒服打九折",strategy_type:"unit_discount",execution_status:"active",discount_pct:"90",
+      "ctx-product_id":"SKU-DOWN","ctx-category_id":"down","ctx-executed_from":known.starts_on,"ctx-executed_to":known.ends_on})) {
+      await browser.change('[name="'+key+'"]',value);
+    }
+    await browser.text("#history-preview","执行记录匹配");
+  }
+
+  await raceDraft("快速编辑后确认");
+  const beforeSave=await browser.page(() => window.historyRace.sent);
+  await browser.page(() => {
+    const input=document.querySelector('[name="action"]');
+    input.value="给旧款羽绒服单件打九折";
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+    document.querySelector('[name="confirmed"]').checked=true;
+    document.querySelector("#confirm-draft").click();
+  });
+  await browser.text("#detail-title","快速编辑后确认");
+  await delay(225);
+  assert.equal(await browser.page(() => window.historyRace.sent),beforeSave);
+  await browser.picture("18-rapid-save.png");
+  await browser.click("#close-detail");
+
+  await raceDraft("快速编辑后取消");
+  const beforeCancel=await browser.page(() => window.historyRace.sent);
+  await browser.page(() => {
+    const input=document.querySelector('[name="action"]');
+    input.value="仅晴天给旧款羽绒服打九折";
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+    document.querySelector("#cancel-draft").click();
+  });
+  await browser.readyControl("#top-manual");
+  await delay(225);
+  assert.equal(await browser.page(() => window.historyRace.sent),beforeCancel);
+
+  await raceDraft("切换页面取消预览");
+  const beforePage=await browser.page(() => window.historyRace.sent);
+  await browser.page(() => {
+    const input=document.querySelector('[name="trigger"]');
+    input.value="只限周末";
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+    document.querySelector("#nav-simulation").click();
+  });
+  await browser.text("#content","平行门店对比");
+  await delay(225);
+  assert.equal(await browser.page(() => window.historyRace.sent),beforePage);
+  await browser.click("#nav-center");
+  await browser.readyControl('[name="title"]');
+  await browser.click("#cancel-draft");
+
+  await raceDraft("导航后中止在途预览");
+  await browser.page(() => { window.historyRace.hold=true; });
+  await browser.change('[name="trigger"]',"只限周末");
+  await until(() => browser.page(() => typeof window.historyRace.release==="function"),"held historical response");
+  await browser.click("#nav-simulation");
+  await browser.text("#content","平行门店对比");
+  await browser.click("#nav-center");
+  await browser.readyControl('[name="title"]');
+  await browser.page(() => {window.historyRace.release();});
+  await until(() => browser.page(() => window.historyRace.aborted),"aborted history response");
+  assert(!(await browser.page(() => document.querySelector("#history-preview").textContent.includes("存在冲突"))));
+  await browser.click("#cancel-draft");
+  console.log("History preview race checks passed: immediate save, cancel, navigation, aborted stale response; confirmation delay " +
+    (delayedConfirm ? "350 ms." : "0 ms."));
+
+
+  await browser.send("Emulation.setDeviceMetricsOverride", {width: 1440, height: 1200, deviceScaleFactor: 1, mobile: false});
+  await browser.readyControl("#region");
+  await browser.change("#region", "beijing");
+  await browser.readyControl("#role");
+  await browser.change("#role", "regional");
+  await browser.readyControl("#nav-simulation");
+  await browser.click("#nav-simulation");
+  await browser.readyControl("#smart-mode");
+  await browser.page(() => { document.querySelector(".smart-manual").open=false; scrollTo(0,0); });
+  async function smartCase(strategy,mode="replay") {
+    await browser.change("#smart-mode",mode);
+    await browser.readyControl("#smart-strategy");
+    await browser.change("#smart-strategy",strategy);
+    await browser.readyControl("#smart-run");
+    await browser.click("#smart-run");
+    await browser.text("#smart-result","单日经营情景");
+  }
+
+  await smartCase("PS-SMART-TRENCH@1");
+  await browser.text("#smart-result","西单门店");
+  await browser.text("#smart-result","合成历史天气");
+  assert.equal(await browser.page(() => document.querySelectorAll(".smart-scenario").length),4);
+  await browser.picture("21-smart-base.png");
+  await browser.page(() => { document.querySelector(".smart-detail").open=true; document.querySelector(".smart-detail").scrollIntoView(); });
+  await browser.text(".smart-detail","get_environment_history");
+  await browser.picture("22-smart-evidence.png");
+  await browser.page(() => {document.querySelector("#smart-analyze").scrollIntoView();});
+  await browser.click("#smart-analyze");
+  await browser.text(".smart-action-status","建议已完成来源核验");
+  assert(await browser.page(() => document.querySelector(".smart-advice").textContent.includes("小范围试点")));
+  await browser.picture("23-smart-advice.png");
+  await browser.click("#smart-save");
+  await browser.text(".smart-action-status","已保存智能推演");
+  await browser.page(() => { document.querySelector("#smart-history").open=true; });
+  const savedSmartId = await browser.page(() => document.querySelector(".smart-action-status").textContent.match(/SP-[a-f0-9]+/)[0]);
+  const savedSmartEntry = '[data-smart-history="'+savedSmartId+'"]';
+  await browser.readyControl(savedSmartEntry);
+  await browser.click(savedSmartEntry);
+  await browser.text("#smart-history-result","保存的快照");
+  await browser.text("#smart-history-result","DeepSeek");
+  await browser.text("#smart-history-result","待试点假设");
+  await browser.change("#smart-day","2026-12-23");
+  await browser.readyControl("#smart-strategy");
+  await browser.change("#smart-strategy","PS-SMART-TRENCH@1");
+  await browser.click("#smart-run");
+  await browser.text("#smart-result","基线已售尽可用库存");
+  await browser.text("#smart-result","暂缓执行");
+  assert.equal(await browser.page(() => document.querySelectorAll("#smart-result .smart-scenario").length),4);
+  await browser.page(() => document.querySelector("#smart-result .smart-decision").scrollIntoView());
+  await browser.picture("27-smart-hold.png");
+  await browser.change("#smart-day","2026-12-26");
+  await browser.readyControl("#smart-strategy");
+
+  await browser.change("#smart-strategy","PS-SMART-SUN@1");
+  assert.equal(await browser.page(() => document.querySelector("#smart-result").textContent),"");
+  await browser.click("#smart-run");
+  await browser.text("#smart-result","少于3组");
+  assert.equal(await browser.page(() => document.querySelectorAll(".smart-scenario").length),4); // 只保留历史快照中的四情景
+  assert.equal(await browser.page(() => document.querySelectorAll("#smart-result .smart-scenario").length),0);
+  await browser.picture("24-smart-insufficient.png");
+
+  await browser.change("#region","east");
+  await browser.readyControl("#smart-mode");
+  await smartCase("PS-SMART-TRENCH@1");
+  await browser.text("#smart-result","徐家汇门店");
+  await browser.text("#smart-result","北京区");
+  assert.equal(await browser.page(() => document.querySelectorAll("#smart-result .smart-scenario").length),4);
+  await browser.page(() => scrollTo(0,0));
+  await browser.picture("25-smart-transfer.png");
+  await browser.change("#role","manager");
+  await browser.readyControl("#smart-mode");
+  await browser.change("#smart-mode","replay");
+  await browser.readyControl("#smart-strategy");
+  assert(!(await browser.page(() => [...document.querySelector("#smart-strategy").options].some(x => x.value==="PS-SMART-TRENCH@1"))));
+
+  await browser.change("#region","beijing");
+  await browser.readyControl("#role");
+  await browser.change("#role","regional");
+  await browser.readyControl("#smart-mode");
+  await smartCase("PS-SMART-TRENCH@1","live");
+  await browser.text("#smart-result","天气获取失败");
+  assert(await browser.page(() => document.querySelector("#smart-result").textContent.includes("Open-Meteo")));
+
+  await browser.page(() => {
+    const fetchOriginal=window.fetch;
+    window.fetch=async function(url,options) {
+      const response=await fetchOriginal(url,options);
+      if (String(url).startsWith("/api/smart/") && String(url).endsWith("/analyze")) {
+        await new Promise(resolve => {window.releaseSmartAdvice=resolve;});
+      }
+      return response;
+    };
+  });
+  await browser.click("#smart-analyze");
+  await until(() => browser.page(() => typeof window.releaseSmartAdvice==="function"),"held smart advice");
+  await browser.change("#profile-store","bj-wangjing");
+  await browser.page(() => {window.releaseSmartAdvice();});
+  assert.equal(await browser.page(() => document.querySelector("#smart-result").textContent),"");
+  await smartCase("PS-SMART-TRENCH@1");
+  await browser.text("#smart-result","望京门店");
+  assert.equal(await browser.page(() => document.querySelector("#smart-result .smart-advice").textContent),"");
+  await browser.send("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await browser.page(() => scrollTo(0,0));
+  assert(await browser.page(() => document.documentElement.scrollWidth<=innerWidth),"Smart mobile horizontal overflow");
+  await browser.picture("26-smart-mobile.png");
+  console.log("Smart Chromium: baseline and three bands, cross-store, shared authorization, insufficient evidence, offline weather fixture, advice fixture, immutable history, stale response, mobile.");
+
+
+  if (legacyPath) {
+    const old = JSON.parse(readFileSync(legacyManifest,"utf8"));
+    await browser.send("Emulation.setDeviceMetricsOverride",{width:1440,height:1040,deviceScaleFactor:1,mobile:false});
+    for (const [region,record,screenshot] of [
+      ["beijing",old.beijing_saved,"28-legacy-beijing.png"],["east",old.shanghai_saved,"29-legacy-shanghai.png"],
+    ]) {
+      await browser.readyControl("#region");
+      await browser.change("#region",region);
+      await browser.readyControl("#role");
+      await browser.change("#role","regional");
+      await browser.readyControl("#region");
+      await browser.readyControl("#profile-store");
+      await browser.change("#profile-store",record.store);
+      await browser.readyControl("#smart-history");
+      await browser.page(() => { document.querySelector("#smart-history").open=true; });
+      const entry = '[data-smart-history="'+record.id+'"]';
+      await browser.readyControl(entry);
+      await browser.click(entry);
+      await browser.text("#smart-history-result","经营目标为消化库存");
+      if (region==="beijing") {
+        await browser.text("#smart-history-result","待试点假设");
+        await browser.text("#smart-history-result","建议小范围试点");
+      } else {
+        await browser.text("#smart-history-result","历史建议为「建议小范围试点」");
+        await browser.text("#smart-history-result","暂缓执行");
+        assert.equal(await browser.page(() => document.querySelector("#smart-history-result .smart-advice").textContent),"");
+      }
+      await browser.page(() => document.querySelector("#smart-history-result .smart-decision").scrollIntoView({block:"center"}));
+      await browser.picture(screenshot);
+    }
+    console.log("Chromium genuine Stage 04 migration: Beijing and Shanghai history, inventory goal, original/current decision and AI visibility verified.");
+  }
+
+
+  async function openTrenchExperience() {
+    await browser.readyControl("#tab-library");
+    await browser.click("#tab-library");
+    await browser.readyControl('[data-detail="PS-SMART-TRENCH"]');
+    await browser.click('[data-detail="PS-SMART-TRENCH"]');
+    await browser.text("#detail-title","风衣直降");
+  }
+
+  await browser.send("Emulation.setDeviceMetricsOverride",{width:1440,height:1040,deviceScaleFactor:1,mobile:false});
+  await browser.readyControl("#region");
+  await browser.change("#region","beijing");
+  await browser.readyControl("#role");
+  await browser.change("#role","manager");
+  await browser.readyControl("#region");
+  await browser.click("#nav-center");
+  await openTrenchExperience();
+  await browser.text(".pilot-reliability","暂无验证");
+  await browser.click("#close-detail");
+
+  await browser.change("#region","east");
+  await browser.readyControl("#role");
+  await browser.change("#role","regional");
+  await browser.readyControl("#region");
+  await browser.click("#nav-simulation");
+  await browser.readyControl("#smart-mode");
+  await browser.change("#smart-mode","replay");
+  await browser.readyControl("#smart-strategy");
+  await browser.change("#smart-day","2026-04-01");
+  await browser.readyControl("#smart-strategy");
+  await browser.change("#smart-strategy","PS-SMART-TRENCH@1");
+  await browser.click("#smart-run");
+  await browser.text("#smart-result","建议小范围试点");
+  assert(await browser.page(() => document.querySelector("#smart-result [data-pilot-run]").disabled));
+  await browser.click("#smart-save");
+  await browser.text(".smart-action-status","已保存智能推演");
+  await browser.readyControl("#smart-result [data-pilot-run]");
+  await browser.click("#smart-result [data-pilot-run]");
+  await browser.readyControl("#verified-register-form [name=start]");
+  await browser.change("#verified-register-form [name=start]","2026-04-01");
+  await browser.change("#verified-register-form [name=end]","2026-04-03");
+  await browser.readyControl("#verified-register-form [name=control_id]");
+  await browser.change("#verified-register-form [name=control_id]","ec-hubin");
+  await browser.text(".pilot-control-basis","28天");
+  await browser.picture("31-pilot-registration.png");
+  await browser.click("#verified-register-form [type=submit]");
+  await browser.text("#verified-pilot-workspace","待验证");
+  await browser.click("[data-pilot-verify]");
+  await browser.text("[data-verified-trial]","经营证据通过核对");
+  await browser.text("[data-verified-trial]","¥2,002.00");
+  await browser.page(() => {
+    const part=document.querySelector(".pilot-evidence");
+    part.querySelector("details").open=true;
+    part.scrollIntoView({block:"center"});
+  });
+  await browser.picture("32-pilot-evidence.png");
+  await browser.change(".pilot-review-v5 [name=state]","effective");
+  await browser.change(".pilot-review-v5 [name=note]","已人工核对活动日期、成交价、退货及对照记录。");
+  await browser.click(".pilot-review-v5 [type=submit]");
+  await browser.text("[data-verified-trial]","建议模拟奖励 ¥100.10");
+  await browser.click("[data-pilot-nominate]");
+  await browser.text("[data-verified-trial]","已提名模拟奖励 ¥100.10");
+  await browser.page(() => document.querySelector("[data-verified-trial]").scrollIntoView({block:"start"}));
+  await browser.picture("33-pilot-nomination.png");
+  const repeated=await browser.page(async()=> {
+    const identifier=document.querySelector("[data-verified-trial]").dataset.verifiedTrial;
+    return api("/verified-pilots/"+identifier+"/nominate",scope());
+  });
+  assert(repeated.duplicate);
+
+  await browser.change("#region","beijing");
+  await browser.readyControl("#role");
+  await browser.change("#role","manager");
+  await browser.readyControl("#region");
+  await browser.text(".pilot-ranking","林乔");
+  await browser.text(".pilot-ranking","¥100.10");
+  await browser.page(()=>{document.querySelector(".pilot-ranking").open=true; scrollTo(0,0);});
+  await browser.picture("34-pilot-ranking.png");
+  await browser.click("[data-pilot-detail]");
+  await browser.text("#verified-pilot-dialog","¥2,002.00");
+  assert(!(await browser.page(()=>document.querySelector("#verified-pilot-dialog").textContent.includes("经营数据及计算依据"))));
+  await browser.click("#verified-pilot-dialog [data-close]");
+  await browser.click("#nav-center");
+  await openTrenchExperience();
+  await browser.text(".pilot-reliability","有效率 100%");
+  await browser.page(()=>{const section=document.querySelector(".pilot-reliability"); section.open=true;section.scrollIntoView();});
+  await browser.picture("35-pilot-reliability.png");
+  await browser.send("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  assert(await browser.page(()=>document.documentElement.scrollWidth<=innerWidth),"Verified pilot mobile horizontal overflow");
+  await browser.click("#close-detail");
+  console.log("Verified pilot Chromium: experience, smart replay, save, register, validation, review, reward, cross-region ranking, reliability.");
+  const expectedAnalysisFailure = !businessLive && !live;
   const analysisErrors = browser.httpErrors.filter(response => new URL(response.url).pathname === "/api/operations/analyze");
   assert.equal(analysisErrors.length, Number(expectedAnalysisFailure || !businessStatus.passed));
   if (expectedAnalysisFailure) assert.equal(analysisErrors[0].status, 502);
@@ -572,14 +1097,15 @@ try {
       && message.endsWith("(" + response.url + ")"))), []);
   assert(!/ERROR:|Traceback/.test(serverLog), serverLog);
   assert.deepEqual(browser.httpErrors.filter(response => !analysisErrors.includes(response))
-    .map(response => [new URL(response.url).pathname.endsWith("/confirm"), response.status]), [[true, 422], [true, 422]]);
-  console.log("Chromium E2E: experience, region gate, matching, exploration, three stores, stock cap, slider, history, pilot, duplicate nomination, console and mobile.");
-  if (screenshots) console.log("Saved 8 screenshots.");
+    .map(response => [new URL(response.url).pathname.endsWith("/confirm"), response.status]),
+    Array.from({length:live ? 3 : 4}, () => [true, 422]));
+  console.log("Chromium E2E: experience, region gate, negative/excluded matching, exploration, three stores, stock cap, slider, history, pilot, duplicate nomination, six profiles, periods, grounding rejection, four history states, product binding, sharing withdrawal, console and mobile.");
   if (businessLive && !businessStatus.passed) throw new Error("Online DeepSeek validation failed: " + businessStatus.text);
   console.log(businessLive ? "Business analysis (online): PASS, saved, read from history and cleared on change."
     : "Business analysis (test double): PASS, including expected 502 and chart fallback.");
 } catch (error) {
   console.error(error);
+  if (browser?.errors.length) console.error(browser.errors);
   if (serverLog) console.error(serverLog);
   process.exitCode = 1;
 } finally {

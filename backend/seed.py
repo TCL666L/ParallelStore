@@ -137,4 +137,13 @@ if __name__ == "__main__":
     count = initialize_demo(database)
     count += initialize_simulation_demo(database)
     count += correct_beijing_demo(database)
+    from datetime import date, datetime, timedelta
+    from .enterprise_seed import CHINA_TZ, initialize_enterprise
+
+    # 新演示库沿用有可复算试点的历史窗口；启动随后只追加缺失自然日。
+    anchor = min(date(2026,12,26),datetime.now(CHINA_TZ).date()-timedelta(days=1))
+    initialize_enterprise(database,anchor)
+    from .smart_seed import initialize_history_demo, initialize_smart
+    count += initialize_smart(database)
+    count += initialize_history_demo(database)
     print("Demo records initialized: {}".format(count))

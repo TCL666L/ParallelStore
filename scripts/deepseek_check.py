@@ -1,7 +1,9 @@
 """实际调用 DeepSeek 验收四组虚构场景，所有请求通过临时项目实例。"""
 import argparse
+import json
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional
@@ -9,7 +11,7 @@ from typing import Optional
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from backend.ai import DeepSeek
+from backend.ai import DeepSeek, ModelError
 from backend.app import create_app
 from backend.db import ROOT
 from backend.evidence import DISCOUNT_QUESTION, verify
@@ -111,14 +113,23 @@ def extraction_issues(case, fields, transcript, short_turn=None):
     return issues
 
 
-class CountingDeepSeek(DeepSeek):
+class AuditedDeepSeek(DeepSeek):
     def __init__(self, directory):
-        super().__init__(directory)
-        self.calls = 0
+        super().__init__(directory, response_observer=self.capture_output)
+        self.calls = []
+
+    def capture_output(self, content, finish_reason):
+        self.calls[-1].update({"model_content": content, "finish_reason": finish_reason})
 
     def complete(self, messages):
-        self.calls += 1
-        return super().complete(messages)
+        self.calls.append({"input": json.loads(messages[1]["content"]), "model_content": None})
+        if len(messages) > 2:
+            self.calls[-1]["retry_feedback"] = messages[-1]["content"]
+        try:
+            return super().complete(messages)
+        except ModelError as error:
+            self.calls[-1]["provider_error"] = {"status": error.status, "message": str(error)}
+            raise
 
 
 def interview(client, draft, text):
@@ -135,61 +146,87 @@ def review_multiturn_scenario(fields, raw_issues):
     return {**fields, "scenario": None, "evidence": evidence}
 
 
-def run_case(client, first_text, case=None, multi=False):
+def run_case(client, name, first_text, case=None, multi=False):
+    result = {"name": name, "inputs": [first_text], "field_issues": [], "stages": [], "raw_model_pass": False}
+    issues, stages = result["field_issues"], result["stages"]
     start = client.post("/api/drafts", json={"scope": SCOPE, "mode": "interview"})
+    stages.append({"stage": "start", "status": start.status_code})
     if start.status_code != 201:
-        return ["访谈草稿创建失败。"]
+        issues.append("访谈草稿创建失败。")
+        return result
+
     turn = interview(client, start.json(), first_text)
+    stages.append({"stage": "first_turn", "status": turn.status_code, "body": turn.json()})
     if turn.status_code != 200:
-        return ["首轮模型请求失败，HTTP {}。".format(turn.status_code)]
+        issues.append("首轮模型请求失败：" + turn.json()["detail"])
+        return result
     draft = turn.json()
     if multi or case is None:
         if draft["state"] != "open" or draft["questions"] != 1:
-            return ["首轮应生成一次主动追问。"]
-        issues = question_issues(draft["transcript"][-1]["text"], discount_only=multi)
+            issues.append("首轮应生成一次主动追问。")
+            return result
+        issues.extend(question_issues(draft["transcript"][-1]["text"], discount_only=multi))
         if not multi or issues:
-            return issues
-        turn = interview(client, draft, "九折")
+            result["raw_model_pass"] = not issues
+            return result
+        answer = "九折"
+        result["inputs"].append(answer)
+        turn = interview(client, draft, answer)
+        stages.append({"stage": "short_reply", "status": turn.status_code, "body": turn.json()})
         if turn.status_code != 200:
-            return ["第二轮模型请求失败，HTTP {}。".format(turn.status_code)]
+            issues.append("第二轮模型请求失败：" + turn.json()["detail"])
+            return result
         draft = turn.json()
 
     if draft["state"] != "review":
-        return ["信息充分时应生成待确认卡片。"]
+        issues.append("信息充分时应生成待确认卡片。")
+        return result
     fields = draft["experience"]
     raw_issues = extraction_issues(case, fields, draft["transcript"], short_turn=3 if multi else None)
-    if not multi:
-        return raw_issues
-    reviewed_fields = review_multiturn_scenario(fields, raw_issues)
+    result["raw_model_pass"] = not raw_issues
+    result["raw_model_issues"] = raw_issues
+    reviewed_fields = review_multiturn_scenario(fields, raw_issues) if multi else fields
     if reviewed_fields is not fields:
-        print("模型原始卡片的可选场景需人工整理，随后验证确认流程。")
-    issues = extraction_issues(case, reviewed_fields, draft["transcript"], short_turn=3)
-    if issues:
-        return issues
+        stages.append({"stage": "manager_review", "changed_fields": ["scenario"], "raw_issues": raw_issues})
+        issues.extend(extraction_issues(case, reviewed_fields, draft["transcript"], short_turn=3))
+    else:
+        issues.extend(raw_issues)
+    if issues or not multi:
+        return result
+    stages.append({"stage": "manager_execution_confirmation", "ai_suggestion": reviewed_fields.get("execution_status"),
+                   "confirmed_status": "active", "source": "我们已执行该策略，现在仍适用。"})
     reviewed_fields = {**reviewed_fields, "execution_status": "active", "strategy_type": "unit_discount"}
     before = client.get("/api/regions/south/progress").json()
     saved = client.post(f"/api/drafts/{draft['id']}/confirm", json={
         "scope": SCOPE, "revision": draft["revision"], "confirmed": True, "experience": reviewed_fields,
     })
+    stages.append({"stage": "confirm", "status": saved.status_code, "body": saved.json()})
     if saved.status_code != 201:
-        return ["人工确认未成功入库。"]
+        issues.append("人工确认未成功入库。")
+        return result
     entry = saved.json()
     fetched = client.get("/api/regions/south/experiences/" + entry["id"])
     after = client.get("/api/regions/south/progress").json()
+    stages.append({"stage": "read_confirmed_version", "status": fetched.status_code,
+                   "counts_before": before, "counts_after": after})
     if (fetched.status_code != 200 or fetched.json()["experience"]["discount_pct"] != 90
             or entry["experience"]["execution_status"] != "active"
             or entry["verification"] != "待验证" or not entry["supports_simulation"]
             or [item["count"] for item in after["criteria"]] != [1, 1, 1]
             or any(item["count"] for item in before["criteria"])):
-        return ["确认后的版本、价格或区域统计不符合预期。"]
-    return []
+        issues.append("确认后的版本、价格或区域统计不符合预期。")
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    parser.add_argument("--report", type=Path, default=ROOT / "review" / f"deepseek-run-{stamp}.json")
     parser.add_argument("--case", choices=("incomplete", "complete", "display", "multiturn"))
     args = parser.parse_args()
-    provider = CountingDeepSeek(ROOT)
+    if args.report.exists() or args.report.name.casefold() == "deepseek-real.json":
+        parser.error("Choose a new report path; the historical audit is read-only.")
+    provider = AuditedDeepSeek(ROOT)
     if not provider.configured:
         count = 1 if args.case else 4
         print(f"SKIPPED: DEEPSEEK_API_KEY is not configured. {count} cases unverified; actual requests: 0.")
@@ -200,17 +237,32 @@ def main():
         ("display", "非价格陈列 · 结构化", DISPLAY.sample, DISPLAY, False),
         ("multiturn", "多轮促销 · 九折短答及确认", MULTI.sample, MULTI, True),
     ]
-    passed = True
+    results = []
     with TemporaryDirectory(prefix="parallelstore-model-") as directory:
         with TestClient(create_app(Path(directory) / "model-check.sqlite3", provider)) as client:
             for key, name, first_text, case, multi in plan:
                 if args.case and key != args.case:
                     continue
-                issues = run_case(client, first_text, case, multi)
-                print("FAIL" if issues else "PASS", "|", name, "|", "；".join(issues))
-                passed = passed and not issues
-    print("Actual DeepSeek requests:", provider.calls)
-    return int(not passed)
+                provider.calls = []
+                result = run_case(client, name, first_text, case, multi)
+                result["case_id"] = key
+                result["real_calls"] = provider.calls
+                result["status"] = "FAIL" if result["field_issues"] else "PASS"
+                results.append(result)
+
+    count = sum(len(result["real_calls"]) for result in results)
+    report = json.dumps({"actual_requests": count, "cases": results}, ensure_ascii=False, indent=2)
+    # 输入使用虚构样本，只记录业务内容与最终回复。严禁写入密钥和 Authorization。
+    safe_key = json.dumps(provider.key, ensure_ascii=False)[1:-1]
+    report = report.replace(safe_key, "[REDACTED]")
+    report = re.sub(r"(?i)\b(?:bearer\s+[a-z\d._~+/=-]{16,}|sk-[a-z\d_-]{18,})", "[REDACTED]", report)
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    with args.report.open("x", encoding="utf-8") as output:
+        output.write(report + "\n")
+    for result in results:
+        print(result["status"], "|", result["name"], "|", "；".join(result["field_issues"]))
+    print("Actual DeepSeek requests:", count)
+    return int(any(result["status"] == "FAIL" for result in results))
 
 
 if __name__ == "__main__":

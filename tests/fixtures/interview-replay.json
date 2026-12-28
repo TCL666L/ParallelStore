@@ -1,0 +1,14 @@
+{
+  "inputs": [
+    "我给积压的旧款厚羽绒服打折，目的是消化库存。期初库存至少36件才执行。新品不参加。实际执行从2026-11-30至2026-12-02。没有叠加其他活动。",
+    "九折。这个单件折扣已经执行，现在仍按同样条件适用。"
+  ],
+  "attempts": [
+    {
+      "raw_output": "{\"action\":\"ask\",\"question\":\"旧款厚羽绒服当时具体打了多少折？实际执行是否按计划完成，现在这条折扣还生效吗？\",\"experience\":null}"
+    },
+    {
+      "raw_output": "{\"action\":\"extract\",\"question\":null,\"experience\":{\"title\":\"积压旧款厚羽绒服单件九折清库\",\"category\":\"价格促销\",\"product\":\"旧款厚羽绒服\",\"scenario\":null,\"trigger\":\"期初库存至少36件才执行。\",\"action\":\"我给积压的旧款厚羽绒服打折。\",\"limitations\":\"新品不参加。\",\"discount_pct\":90,\"markdown_amount\":null,\"execution_status\":\"active\",\"strategy_type\":\"unit_discount\",\"outcome\":null,\"business_context\":{\"product_id\":\"SKU-DOWN\",\"category_id\":\"down\",\"goal\":\"inventory\",\"inventory_condition\":\"期初库存至少36件才执行。\",\"executed_from\":\"2026-11-30\",\"executed_to\":\"2026-12-02\",\"combined_marketing\":false,\"exclusions\":\"新品不参加。\",\"required_conditions\":\"期初库存至少36件才执行。\",\"evidence\":{\"goal\":[{\"turn\":1,\"quote\":\"我给积压的旧款厚羽绒服打折，目的是消化库存。\"}],\"inventory_condition\":[{\"turn\":1,\"quote\":\"期初库存至少36件才执行。\"}],\"executed_from\":[{\"turn\":1,\"quote\":\"实际执行从2026-11-30至2026-12-02。\"}],\"executed_to\":[{\"turn\":1,\"quote\":\"实际执行从2026-11-30至2026-12-02。\"}],\"combined_marketing\":[{\"turn\":1,\"quote\":\"没有叠加其他活动。\"}],\"exclusions\":[{\"turn\":1,\"quote\":\"新品不参加。\"}],\"required_conditions\":[{\"turn\":1,\"quote\":\"期初库存至少36件才执行。\"}]}},\"evidence\":{\"title\":[{\"turn\":1,\"quote\":\"我给积压的旧款厚羽绒服打折\"}],\"category\":[{\"turn\":3,\"quote\":\"这个单件折扣已经执行，现在仍按同样条件适用。\"}],\"product\":[{\"turn\":1,\"quote\":\"我给积压的旧款厚羽绒服打折\"}],\"trigger\":[{\"turn\":1,\"quote\":\"期初库存至少36件才执行。\"}],\"action\":[{\"turn\":1,\"quote\":\"我给积压的旧款厚羽绒服打折\"}],\"limitations\":[{\"turn\":1,\"quote\":\"新品不参加。\"}],\"discount_pct\":[{\"turn\":3,\"quote\":\"九折。\"}],\"execution_status\":[{\"turn\":3,\"quote\":\"这个单件折扣已经执行，现在仍按同样条件适用。\"}],\"strategy_type\":[{\"turn\":3,\"quote\":\"这个单件折扣已经执行，现在仍按同样条件适用。\"}]}}}"
+    }
+  ]
+}

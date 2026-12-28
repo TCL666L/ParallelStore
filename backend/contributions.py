@@ -85,6 +85,17 @@ def register(db, scope, registration):
         (scope.region, strategy["id"], strategy["version"], registration.store_id, *dates)).fetchone()
     if duplicate:
         return {**trial_view(target_trial(db, scope.region, duplicate["id"])), "duplicate": True}
+    from .enterprise import product_catalog
+    from .models import Experience
+    from .pilot_trials import overlap
+    from .smart_conditions import resolve_sku
+
+    data = db.execute("SELECT data FROM experience_versions WHERE experience_id=? AND version=?",
+                      (strategy["id"],strategy["version"])).fetchone()
+    if data:
+        product,_ = resolve_sku(Experience.model_validate_json(data[0]),product_catalog(db))
+        if product:
+            overlap(db,registration.store_id,product["id"],*dates,include_legacy=False)
     identifier = "PILOT-" + uuid4().hex[:12].upper()
     db.execute("""INSERT INTO pilots
         (id,region_id,simulation_id,experience_id,version,store_id,start,end,created_at)

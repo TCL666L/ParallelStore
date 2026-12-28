@@ -17,9 +17,12 @@ const workbench = (() => {
   const origin = source => source.store_name + " · " + source.manager_name + " · " + source.id + " V" + source.version;
 
   function settings() {
-    if (!configurations.has(state.region.id)) {
+    const previous = configurations.get(state.region.id);
+    const target = enterpriseUI.target();
+    if (!previous || previous.target !== target) {
+      if (previous) clearTimeout(previous.timer);
       configurations.set(state.region.id, {
-        demand: "", goal: "profit", product: state.region.id === "east" ? "通勤风衣" : "羽绒服",
+        target, demand: "", goal: "profit", product: state.region.id === "east" ? "通勤风衣" : "羽绒服",
         days: 7, original_price: 200, unit_cost: 120, stock: 100, baseline_sales: 50,
         picked: ["", ""], rates: [20, 20], options: [], analysis: null, result: null,
         serial: 0, timer: null, matchSerial: 0, needsMatch: false, matchPending: false, explored: new Set(),
@@ -46,21 +49,33 @@ const workbench = (() => {
       ${min === undefined ? 'type="text" maxlength="80"' : `type="number" min="${min}" max="${max}" step="${step}"`} required></label>`;
   }
 
+  function bindProfile() {
+    smartUI.bind();
+    enterpriseUI.bindProfile(() => {
+      if (state.progress) state.generation += 1;
+      render();
+    });
+  }
+
   function simulation() {
     const generation = state.generation;
+    const smartPanel = smartUI.panel();
     if (!state.progress) {
-      $("content").innerHTML = '<p class="empty">正在核验区域开放条件…</p>';
+      $("content").innerHTML = smartPanel + enterpriseUI.panel() + '<p class="empty">正在核验区域开放条件…</p>';
+      bindProfile();
       return;
     }
     if (!state.progress.open) {
-      $("content").innerHTML = `<div class="placeholder-page"><h2>区域模拟尚未开放</h2>
+      $("content").innerHTML = smartPanel + enterpriseUI.panel() + `<div class="placeholder-page"><h2>区域模拟尚未开放</h2>
         <p>满足已贡献门店、已确认经验和可推演经验三项条件后即可使用工作台。</p>
         <a class="button secondary" href="#library">查看区域经验库</a></div>`;
+      bindProfile();
       return;
     }
 
     const config = settings();
-    $("content").innerHTML = `<div class="workbench">
+    $("content").innerHTML = `<div class="workbench">${smartPanel}${enterpriseUI.panel()}
+      <details class="smart-manual" open><summary>自定义假设推演</summary>
       <section class="surface" aria-labelledby="planning-title">
         <div class="surface-head"><div><h2 id="planning-title">经营方案</h2>
           <p>使用相同的初始经营条件，对比原价与区域门店策略。</p></div><span class="pill good">情景模拟</span></div>
@@ -95,7 +110,9 @@ const workbench = (() => {
         <div id="analysis-output"><p class="help">点击后生成。调整参数会清除旧分析。</p></div>
       </section>
       <section class="surface"><details id="simulation-history"><summary>模拟历史</summary><div id="history-list"></div><div id="history-detail"></div></details></section>
+      </details>
     </div>`;
+    bindProfile();
     const form = $("plan-form");
     form.onsubmit = event => event.preventDefault();
     form.addEventListener("input", event => {
@@ -401,8 +418,10 @@ const workbench = (() => {
         · 期初 ${data.stock} 件 · 基准 ${data.baseline_sales} 件 · ${html(record.created_at)}</p>
         <ul>${record.result.stores.map(row => `<li>${row.source ? html(origin(row.source)) : "原价对照"}：
           销量 ${row.sales} 件 · 销售额 ${money(row.revenue)} · 商品毛利润 ${money(row.gross_profit)} · 剩余 ${row.remaining} 件
-          ${row.source?.exploration_risk ? ' · 探索情景：' + html(row.source.exploration_risk) : ""}</li>`).join("")}</ul>
+          ${row.source?.exploration_risk ? ' · 探索情景：' + html(row.source.exploration_risk) : ""}
+          ${row.source ? pilotUI.entry(record,row,enterpriseUI.target()) : ""}</li>`).join("")}</ul>
         <div id="history-analysis"></div><button id="rerun-history" class="button secondary" type="button">使用历史参数重新推演</button></div>`;
+      pilotUI.bindEntry($("history-detail"));
       if (record.analysis) paintAnalysis(record.analysis, record.result, $("history-analysis"));
       $("rerun-history").onclick = async () => {
         const config = settings();
@@ -473,15 +492,15 @@ async function renderContributions({routeActive, money, origin}) {
     try {
       const [overview, simulations] = await Promise.all([api(region + "/contributions"), api(region + "/simulations")]);
       if (!routeActive(generation)) return;
-      container.innerHTML = `<div class="workbench">
-        <section class="surface"><div class="surface-head"><div><h2>贡献店长</h2><p>模拟采用、试点采用和有效试点分别统计。</p></div></div>
-          <div class="contributor-grid">${overview.contributors.map(item => `<article class="contributor">
+      container.innerHTML = `<div class="workbench"><div id="verified-pilot-workspace"></div>
+        <section class="surface"><div class="surface-head"><div><h2>贡献店长（旧版记录）</h2><p>模拟采用、试点采用和有效试点分别统计。</p></div></div>
+          <div class="contributor-grid">${overview.contributors.filter(item=>!manager() || item.id===scope().store_id).map(item => `<article class="contributor">
             <div class="surface-head"><div><h3>${safe(item.manager_name)}</h3><p>${safe(item.name)}</p></div>
             <span class="pill ${item.nominations ? "good" : ""}">${item.nominations ? "已提名 " + item.nominations + " 项" : "暂无提名"}</span></div>
             <dl>${[["贡献经验",item.experiences],["模拟采用",item.adopted],["试点采用",item.pilots],["有效试点",item.effective]]
               .map(([label,value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("")}</dl></article>`).join("")}
           </div></section>
-        <section class="surface"><div class="surface-head"><div><h2>试点登记</h2><p>从已保存模拟选择策略，实际试点和模拟收益分别记录。</p></div><span class="pill">演示数据</span></div>
+        <section class="surface"><div class="surface-head"><div><h2>旧版试点登记</h2><p>旧版手填结果独立留档。需核验经营数据时，从已保存推演登记验证试点。</p></div><span class="pill">演示数据</span></div>
           ${manager() ? '<p class="help">切换为区域经理可登记试点。</p>' : !simulations.length ?
             '<p class="help">当前区域尚无已保存模拟。</p><a href="#simulation" class="button secondary">进入经营推演</a>' :
             `<form id="pilot-register"><div class="pilot-grid">
@@ -491,11 +510,12 @@ async function renderContributions({routeActive, money, origin}) {
               ${dateFields()}</div><button type="submit" class="button">登记试点</button></form>`}
           <p id="contribution-feedback" class="banner error" hidden></p>
         </section>
-        <section class="surface"><div class="surface-head"><div><h2>试点与复核</h2><p>有效试点且扣除退货及额外成本后收益为正，才可提名。</p></div></div>
-          ${overview.trials.length ? '<div class="trial-list">' + overview.trials.map(trialCard).join("") + "</div>" :
+        <section class="surface"><div class="surface-head"><div><h2>旧版试点与复核</h2><p>历史手填复核及旧提名记录，不计入上方验证贡献或金额。</p></div></div>
+          ${overview.trials.length ? '<div class="trial-list">' + overview.trials.filter(item=>!manager() || item.store_id===scope().store_id).map(trialCard).join("") + "</div>" :
             '<p class="empty">当前区域没有已登记的试点。</p>'}</section>
         </div>`;
       bind();
+      void pilotUI.mount($("verified-pilot-workspace"));
     } catch (error) {
       if (routeActive(generation)) container.innerHTML = '<p class="banner error">' + safe(error.message) + "</p>";
     }

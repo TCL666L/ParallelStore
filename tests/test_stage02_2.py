@@ -6,8 +6,8 @@ import pytest
 from backend.db import Database
 from backend.evidence import simulation_exclusion
 from backend.models import Experience
-from test_experiences import confirm, progress, record, start, submit, system
-from test_operations import explanation, north, operation, request
+from test_stage01 import confirm, progress, record, start, submit, system
+from test_stage02 import explanation, north, operation, request
 
 
 @pytest.mark.parametrize("field,text,code", [

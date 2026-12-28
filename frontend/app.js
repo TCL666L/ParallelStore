@@ -29,9 +29,9 @@ function escapeHTML(value) {
   })[ch]);
 }
 
-async function api(path, payload) {
-  const result = await fetch("/api" + path, payload === undefined ? {} : {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
+async function api(path, payload, signal) {
+  const result = await fetch("/api" + path, payload === undefined ? {signal} : {
+    signal, method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
   });
   const body = await result.json();
   if (!result.ok) {
@@ -86,6 +86,7 @@ function putStores() {
 }
 
 async function reloadContext() {
+  enterpriseUI.stopHistoryPreview();
   const generation = ++state.generation;
   ++state.detailRequest;
   if ($("experience-dialog").open) $("experience-dialog").close();
@@ -165,6 +166,8 @@ function navMark(id, active) {
 }
 
 function render() {
+  if (page() !== "simulation") smartUI.dispose();
+  enterpriseUI.stopHistoryPreview();
   if (!state.config || !state.region) return;
   const route = page();
   state.currentPage = route;
@@ -265,6 +268,7 @@ async function sendInterview(operation, message) {
 
 async function draftAction(operation) {
   if (state.waiting || !state.draft) return;
+  enterpriseUI.stopHistoryPreview();
   state.waiting = true;
   contextEnabled(false);
   try {
@@ -355,6 +359,7 @@ function renderEditor() {
         <label>限制条件 <textarea name="limitations" maxlength="600" placeholder="不适用的情况">${escapeHTML(item.limitations)}</textarea></label>
         <label>店长反馈的经营结果 <textarea name="outcome" maxlength="800" placeholder="可记录主观反馈">${escapeHTML(item.outcome)}</textarea></label>
       </div>
+      ${enterpriseUI.editor(item.business_context, draft)}
       <p id="price-help" class="help" hidden>价格参数须与经营动作一致，可留空。仅已执行且当前适用的单件折扣或单件直接降价可推演。</p>
       <p id="missing-fields" class="help"></p>
       <details><summary>查看原始对话和已有依据</summary>${transcriptView(draft.transcript)}</details>
@@ -384,6 +389,7 @@ function renderEditor() {
   };
   form.addEventListener("input", updateUnknowns);
   updateUnknowns();
+  enterpriseUI.linkEditor(form);
   form.addEventListener("submit", event => { event.preventDefault(); void saveExperience(form); });
   $("cancel-draft").onclick = () => void draftAction("cancel");
 }
@@ -438,6 +444,8 @@ async function saveExperience(form) {
     if (priceField && actionPrice && (actionPrice.field !== priceField || actionPrice.value !== item[priceField])) {
       throw new Error("经营动作中的价格与「" + fields[priceField] + "」不一致，请核对后修改。");
     }
+    item.business_context = enterpriseUI.contextPayload(form);
+    enterpriseUI.stopHistoryPreview();
     state.waiting = true;
     contextEnabled(false);
     $("confirm-draft").disabled = true;
@@ -445,6 +453,8 @@ async function saveExperience(form) {
     $("editor-error").hidden = true;
     const saved = await api(draftPath("confirm"), {
       ...draftRequest(), confirmed: true, experience: item, note: form.elements.note.value.trim() || null,
+      allow_share: form.elements.allow_share.checked,
+      link_history: form.elements.link_history.disabled ? null : form.elements.link_history.checked,
     });
     setDraft(null);
     alertToast("已保存 · " + saved.experience.title + " " + saved.id);
@@ -463,6 +473,7 @@ async function saveExperience(form) {
     if (form.isConnected) {
       $("confirm-draft").disabled = false;
       $("cancel-draft").disabled = false;
+      enterpriseUI.resumeHistoryPreview(form);
     } else $("top-manual").disabled = Boolean(state.draft);
   }
 }
@@ -477,7 +488,9 @@ function renderLibrary() {
       <label>经验类型 <select name="category">${options([["", "全部类型"], ...categories.map(item => [item, item])], filters.category)}</select></label>
       <button type="submit" class="button secondary">查询</button>
     </form>
-    <div id="records"><p class="empty">正在加载经验…</p></div>`;
+    <div id="records"><p class="empty">正在加载经验…</p></div>
+    ${enterpriseUI.sharedPanel()}`;
+  enterpriseUI.bindSharing();
   $("filters").onsubmit = event => {
     event.preventDefault();
     state.filters = Object.fromEntries(new FormData(event.target));
@@ -544,6 +557,8 @@ async function showDetail(id, version) {
         Object.keys(fields).filter(key => key !== "title").map(key =>
         `<div><dt>${fields[key]}</dt><dd>${escapeHTML(priceKeys.includes(key) && item.category !== "价格促销" ? "不适用" : displayValue(key, item[key]))}</dd></div>`).join("")}</dl>
       ${record.simulation_reason ? '<p class="help">推演资格：' + escapeHTML(record.simulation_reason) + '</p>' : ""}
+      ${enterpriseUI.detail(record)}
+      ${pilotUI.reliability(record.reliability)}
       <p class="help" id="detail-missing">${missing.length ? "未知项：" + missing.map(key => fields[key]).join("、") : "已填写全部适用字段。"}</p>
       <details ${version ? "open" : ""}><summary>历史版本（${record.versions.length}）</summary><div class="history">
       ${record.versions.map(item => `<button type="button" class="button secondary" data-version="${item.version}" ${item.version === record.version ? "disabled" : ""}>V${item.version}${item.version === record.current_version ? " · 当前" : ""}</button>`).join("")}
@@ -564,7 +579,7 @@ async function showDetail(id, version) {
 
 async function init() {
   try {
-    state.config = await api("/config");
+    [state.config, state.products] = await Promise.all([api("/config"), api("/products")]);
     $("region").innerHTML = options(state.config.regions.map(item => [item.id, item.name]));
     state.region = state.config.regions[0];
     putStores();
@@ -584,4 +599,4 @@ async function init() {
   }
 }
 
-void init();
+document.addEventListener("DOMContentLoaded", init, {once:true});

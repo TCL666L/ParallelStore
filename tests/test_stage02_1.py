@@ -8,8 +8,8 @@ from backend.ai import ModelError
 from backend.db import Database, ProjectError
 from backend.seed import OLD_BEIJING_TRIGGER, SAMPLES, correct_beijing_demo, demo_snapshot
 from backend.simulation import SimulationInput, simulate
-from test_experiences import BJ, confirm, progress, record, start, submit, system
-from test_operations import POLICY, explanation, north, operation, request
+from test_stage01 import BJ, confirm, progress, record, start, submit, system
+from test_stage02 import POLICY, explanation, north, operation, request
 
 
 @pytest.mark.parametrize("field,value", [

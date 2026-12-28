@@ -6,7 +6,7 @@ from backend.db import Database
 from backend.seed import initialize_simulation_demo
 from scripts.deepseek_check import MULTI, extraction_issues
 from test_deepseek_check import full_price_card
-from test_experiences import BJ, M1, confirm, progress, record, start, submit, system
+from test_stage01 import BJ, M1, confirm, progress, record, start, submit, system
 
 REGIONAL = {**BJ, "role": "regional"}
 POLICY = {"experience_id": "PS-BJ-001", "version": 1, "uplift": 20}

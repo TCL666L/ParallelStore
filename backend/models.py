@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator, model_validator
@@ -42,6 +43,44 @@ class Evidence(Record):
     quote: str = Field(min_length=1, max_length=1800)
 
 
+class BusinessContext(Record):
+    product_id: Optional[Literal["SKU-DOWN", "SKU-TRENCH", "SKU-SUN", "SKU-KNIT", "SKU-DENIM", "SKU-SHELL"]] = None
+    category_id: Optional[Literal["down", "trench", "sunscreen", "knit", "denim", "shell"]] = None
+    goal: Optional[Literal["profit", "inventory", "revenue", "traffic"]] = None
+    weather: Optional[Literal["sunny", "cloudy", "rain", "snow"]] = None
+    weather_requirement: Optional[Literal["required", "preference"]] = None
+    min_temperature: Optional[FiniteFloat] = Field(None, ge=-80, le=65, strict=True)
+    max_temperature: Optional[FiniteFloat] = Field(None, ge=-80, le=65, strict=True)
+    season: Optional[Literal["spring", "summer", "autumn", "winter"]] = None
+    day_type: Optional[Literal["workday", "weekend", "holiday"]] = None
+    district: Optional[str] = Field(None, min_length=1, max_length=150)
+    audience: Optional[str] = Field(None, min_length=1, max_length=150)
+    inventory_condition: Optional[str] = Field(None, min_length=1, max_length=400)
+    executed_from: Optional[date] = None
+    executed_to: Optional[date] = None
+    combined_marketing: Optional[bool] = Field(None, strict=True)
+    extra_cost: Optional[FiniteFloat] = Field(None, ge=0, le=10000000, strict=True)
+    exclusions: Optional[str] = Field(None, min_length=1, max_length=400)
+    required_conditions: Optional[str] = Field(None, min_length=1, max_length=400)
+    preferences: Optional[str] = Field(None, min_length=1, max_length=400)
+    evidence: Dict[str, List[Evidence]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_conditions(self):
+        if self.min_temperature is not None and self.max_temperature is not None and self.min_temperature > self.max_temperature:
+            raise ValueError("最低适用温度不能高于最高适用温度")
+        if self.executed_from and self.executed_to and self.executed_from > self.executed_to:
+            raise ValueError("执行开始日期不能晚于结束日期")
+        if self.weather_requirement and not self.weather:
+            raise ValueError("填写天气条件性质时需指定适用天气")
+        if self.extra_cost is not None and round(self.extra_cost, 2) != self.extra_cost:
+            raise ValueError("额外成本最多保留两位小数")
+        if any(key not in type(self).model_fields or key == "evidence" or not 1 <= len(refs) <= 4
+               for key, refs in self.evidence.items()):
+            raise ValueError("每个从原文提取的经营条件须提供 1 至 4 段引文")
+        return self
+
+
 class Experience(Record):
     title: str = Field(min_length=2, max_length=100)
     category: Category
@@ -56,6 +95,8 @@ class Experience(Record):
     strategy_type: Optional[StrategyType] = None
     outcome: Optional[str] = Field(default=None, min_length=1, max_length=800)
     evidence: Dict[EvidenceField, List[Evidence]] = Field(default_factory=dict)
+
+    business_context: Optional[BusinessContext] = None
 
     @field_validator("discount_pct", "markdown_amount")
     @classmethod
@@ -80,7 +121,11 @@ class Experience(Record):
         return self
 
 
+ModelEvidenceField = Literal[EvidenceField, "execution_status", "strategy_type"]
+
+
 class ModelExperience(Experience):
+    evidence: Dict[ModelEvidenceField, List[Evidence]] = Field(default_factory=dict)
     title: Optional[str] = Field(default=None, min_length=2, max_length=100)
     category: Optional[Category] = None
     action: Optional[str] = Field(default=None, min_length=2, max_length=800)
@@ -128,6 +173,9 @@ class Confirm(DraftRevision):
     experience: Experience
     note: Optional[str] = Field(default=None, min_length=1, max_length=1800)
 
+
+    allow_share: Optional[bool] = Field(None, strict=True)
+    link_history: Optional[bool] = Field(None, strict=True)
 
     @field_validator("confirmed")
     @classmethod
